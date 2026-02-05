@@ -1,0 +1,14 @@
+[workspace]
+name = "DHydro"
+channels = ["conda-forge"]
+platforms = ["win-64"]
+
+[dependencies]
+geopandas = "*"
+xarray ="*"
+lxml ="==5.4.0"
+
+
+
+[pypi-dependencies]
+hydrolib-core ="*"
