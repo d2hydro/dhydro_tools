@@ -19,8 +19,8 @@ class Branch:
     long_name: str | None
     geometry: LineString
 
-    def position(self, offset, offset_units, crs):
-        """Locate an offset as a fraction of the branch's model length."""
+    def checked_offset(self, offset, offset_units):
+        """Validate an offset and return it in the branch's length units."""
         if offset_units != self.length_units:
             offset *= _metres_per_unit(offset_units) / _metres_per_unit(
                 self.length_units
@@ -34,6 +34,11 @@ class Branch:
                 f"offset {offset} exceeds length {self.length} on branch "
                 f"{self.branch_id!r}"
             )
+        return offset
+
+    def position(self, offset, offset_units, crs):
+        """Locate an offset as a fraction of the branch's model length."""
+        offset = self.checked_offset(offset, offset_units)
         if offset == 0:
             return Point(self.geometry.coords[0])
         if offset >= self.length:
@@ -104,6 +109,8 @@ def _read_branches(dataset):
                                  "branch_id", "branch_ids"))
     node_ids = _ids(_network_variable(dataset, net, prefixes, "node_id",
                                       "node_id", "node_ids"))
+    if "" in node_ids or len(set(node_ids)) != len(node_ids):
+        raise ValueError("1D network node IDs must be nonempty and unique")
     edge = _network_variable(dataset, net, prefixes, "edge_node_connectivity",
                              "edge_nodes")
     edges = _indices(edge, len(node_ids))
@@ -132,6 +139,8 @@ def _read_branches(dataset):
         line = LineString(vertices)
         if line.length == 0:
             raise ValueError(f"zero-length geometry for branch {branch_id!r}")
+        if not branch_id:
+            raise ValueError("missing branch ID")
         if branch_id in branches:
             raise ValueError(f"duplicate branch ID {branch_id!r}")
         branches[branch_id] = Branch(
@@ -162,17 +171,19 @@ def _read_nodes(dataset, mesh, xy, branches, crs):
         ids, _indices(branch_refs, len(branches)), _numbers(offsets), names, x, y,
         strict=True,
     ):
+        if not node_id:
+            raise ValueError("missing computational node ID")
         if node_id in seen:
             raise ValueError(f"duplicate computational node ID {node_id!r}")
         seen.add(node_id)
         branch_id = branch_ids[branch_index]
+        branch = branches[branch_id]
         try:
-            if not isfinite(offset):
-                raise ValueError(f"invalid offset {offset}")
             if isfinite(x_coord) and isfinite(y_coord):
+                branch.checked_offset(offset, units)
                 point = Point(x_coord, y_coord)
             else:
-                point = branches[branch_id].position(offset, units, crs)
+                point = branch.position(offset, units, crs)
         except ValueError as error:
             raise ValueError(f"Computational node {node_id!r}: {error}") from error
         nodes.append({

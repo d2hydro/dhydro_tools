@@ -1,0 +1,97 @@
+# Public Python API for D-Flow FM inspection
+
+**Ready for implementation · 2026-12-01 · baseline `7855e74` on `main`.** The worktree was clean before planning. The user confirmed the design after two interview rounds. The [functional specification](functioneel.md) defines F01–F10. The plan covers a single local FM MDU with a supported 1D network, including coupled 1D/2D files.
+
+## What a caller would use
+
+```python
+from dhydro_tools import Model
+
+model = Model.read("DFM.mdu", crs="EPSG:28992")
+branches = model.branches
+nodes = model.computational_nodes
+types = list(model.structures)
+weirs = model.structures["weir"]  # for a model containing weirs
+output = model.to_geopackage("inspection.gpkg")
+```
+
+| Public member | Contract |
+| --- | --- |
+| `Model.read(mdu_path, *, crs=None) -> Model` | Accept a string or filesystem path and the same CRS inputs as the existing exporter. Check the supported 1D inputs, geometries, IDs and relationships before returning. |
+| `model.crs` | A `pyproj.CRS` available after opening. The optional argument supplies a missing CRS or checks an existing one. |
+| `model.branches` | A GeoDataFrame in source order with `branch_id`, `start_node_id`, `end_node_id`, `length`, `length_units`, `long_name` and line geometry. |
+| `model.computational_nodes` | A GeoDataFrame with `node_id`, `branch_id`, `offset`, `offset_units`, `long_name` and point geometry. |
+| `model.structures` | A read-only mapping from a model's present structure types to caller-owned GeoDataFrames. Iterate it to discover types. A lookup such as `model.structures["weir"]` returns the fields configured for that type and common identifiers/location fields. Missing types raise `KeyError`. No declared structures gives an empty mapping. |
+| `model.to_geopackage(output_path) -> pathlib.Path` | Export all three components from this model. Return the absolute path after successful publication. Apply the existing suffix, exclusivity and style rules. |
+
+Use ordinary row indices, named ID columns and an active `geometry` column with the source CRS in every GeoDataFrame. Group structure types by their case-folded D-Flow FM token, retaining the original `type` on each row. Iterate normalized keys in first-appearance order and preserve source order within each type. Keep `id`, `name`, `type`, `branchId`, `chainage` (metres), `source_parameters`, geometry and the type's configured fields. A staged pump has a native list of capacities, a constant pump a scalar and a compound a list of member IDs. Keep the original parameter mapping as a dictionary. Non-spatial collections will return ordinary pandas DataFrames when there is a concrete collection to expose.
+
+Ribasim provides a package-level `Model`, a `read` constructor, `crs` and discoverable access to model components. Its `write` operation saves a model. Here the user creates an inspection product, hence `to_geopackage`. Plain GeoDataFrames already support selection, plotting and `to_file` for individual layers. An extension-dispatched exporter can be considered when a second whole-model format has defined layer, styling and overwrite semantics. [Ribasim Model reference](https://ribasim.org/reference/python/Model.html)
+
+## Existing implementation and scale
+
+- The package function validates the destination, resolves the MDU with `FMModel(recurse=False)`, reads the whole supported 1D subset and publishes the package. `export_model` is an identity alias of `export_fm_model`. Both accept a keyword-only `crs`. The console script, module and Pixi task share a single CLI. [Package functions](../../../../src/dhydro_tools/__init__.py) · [MDU reader](../../../../src/dhydro_tools/_model.py) · [CLI](../../../../src/dhydro_tools/__main__.py)
+- `read_network` already skips 2D array payloads. It currently couples branch and node reads, and discovers some CRS-bearing variables while building branches. `Branch.position` handles model length, length units and geographic interpolation. `read_structures` uses HYDROLIB's parser and typed sections, resolves nested compound references and polylines, JSON-encodes values and then splits geometries. [Network](../../../../src/dhydro_tools/_network.py) · [Structures](../../../../src/dhydro_tools/_structures.py)
+- The writer builds frames, coerces field types per layer, writes via pyogrio and publishes a complete file exclusively. Packaged QML files supply the actual style text. The regression suite checks IDs, geometry, CRS, units, assorted structure types, publication and CLI parity. The current Pixi environment ran all 11 existing tests successfully during design. [Writer](../../../../src/dhydro_tools/_geopackage.py) · [Style resources](../../../../src/dhydro_tools/styles) · [Tests](../../../../tests/test_export.py)
+- A read-only examination of the supplied Geleenbeek `fm/DFM.mdu` found 507 branches, 444 network nodes, 10,186 computational nodes, 10,249 1D mesh edges and 1,081,716 2D faces in a 242,087,628-byte network. The 2,023,936,004-byte map file contains ten times and two water-level arrays on different supports. The history file has 79 stations. These are source dimensions and file sizes. The design makes no timing or memory benchmark claim.
+- Running the existing selective readers with the explicit source CRS `EPSG:28992` gave 559 culverts, 258 bridges, 208 weirs, 98 compounds, 19 orifices and four pumps. All node offsets and branch lengths used metres and no offset exceeded its branch bounds at the current tolerance. These counts give a real-model check alongside the portable fixtures.
+
+## Loading and ownership
+
+1. **Open and check.** Use the shallow FM parse and existing path resolution. Call the selective `read_network` once for branches, nodes and CRS, then the structure reader once for all declared structure INIs and required polylines. Resolve cross-file compounds before grouping by type. Return a Model only once supported inputs and their relationships pass. No declared structure files is valid. Include path and object ID in errors where available. Preserve existing CRS metadata and conventional-name fallbacks. Close input handles before returning.
+2. **Limit the work.** Validate the records used for the three 1D views. Retain external forcing/control references as parameter values, as in the existing exporter. The check does not traverse unrelated MDU inputs, evaluate control time series, slice 2D arrays or search for results. Build each tabular view on demand. A successful open establishes the integrity of the inspected records and relations within this scope.
+3. **Own the data once.** Keep the existing ordered mapping of immutable `Branch` records for lookup/interpolation and cache the native node and structure rows. Build a caller-owned GeoDataFrame on access from those records, using shared frame-building functions for notebooks and export. This avoids retaining both a branch table and another full branch model. Repeated property access rebuilds the caller's table in memory and does no further file I/O. For several notebook operations, keep the returned frame in a variable. Copy mutable parameter lists and dictionaries into caller-owned cells, including nested values. Shapely 2 geometries can be shared. A pandas deep copy alone would still share nested Python objects.
+4. **Publish.** Use the same records and frame builders. Write `branches`, `computational_nodes` and the populated type layers, e.g. `structures_weir`. For stable geometry declarations, point and null features use the base name, and linear features of a type use `structures_<type>_lines`. Promote lines to multiline within that layer when necessary. In Python the type remains one frame. Build a layer's fields from its records, normalize case-insensitive aliases and serialize original parameters and lists at the file boundary. Preserve nullable scalars, mixed-field text promotion and exclusive publication. Document layer-name normalization for unknown types. Make names collision-free by escaping every byte outside lowercase ASCII letters and digits as underscore plus two hex digits, including literal underscores in type names.
+5. **Style and grouping.** Bind each written layer to a packaged QML resource independently of the physical table name. Reuse branch and node QML. Carry existing type symbols into editable single-symbol QMLs by type and geometry family, with a packaged geometry-appropriate fallback for unrecognized types. Store the resolved QML as the layer's default style. The shared `structures_` prefix groups names alphabetically. Users can put the layers in a collapsible group in their own QGIS project. QGIS also supports storing such a project in a GeoPackage. The exporter delivers the ordinary styled layers. [QGIS project storage](https://docs.qgis.org/3.44/en/docs/user_manual/introduction/project_files.html)
+
+The instance retains one validated set of 1D records. Reopen to inspect changed source data. No long-lived dataset handle, global cache, model save API or new runtime dependency is needed. The existing independent-writer publication guarantees continue to apply.
+
+## Design choices tested against counterexamples
+
+| Choice considered | Evidence and consequence | Decision |
+| --- | --- | --- |
+| Keep the export function as the sole API, or read the exported package back | Filtering weirs would require a temporary file. Mixed geometry and staged values would already be encoded for a file format. | Make the loaded model available to Python. Retain the export functions as compatibility entry points. |
+| Expose the recursively loaded HYDROLIB model or mirror its classes | In pinned HYDROLIB-core 0.8.1, the standard network loader reads the 1D mesh, 2D mesh and links. Shallow FM metadata and the INI parsers already serve this library well. | Wrap a shallow parse and reuse existing selective NetCDF reads. Publish only the tabular views requested here. |
+| Keep the caller's GeoDataFrames as mutable model state | Dropping a row in a notebook could change what a colleague sees in the next standard export and invalidate node-to-branch relations. Detached frames cost an in-memory table construction on access. | The user chose caller-owned frames and source-based export. |
+| Offer one combined structures table | A common table includes fields for pumps, weirs and every other type and is cumbersome to inspect. A compound can still refer to objects in different tables. | The user chose tables per type, in Python and QGIS. Resolve IDs across all records before partitioning. |
+| Delay all validation until a property is requested | A valid network could conceal a declared missing structure file. File presence alone would still accept a weir located on an unknown branch. | The user chose to validate supported 1D contents and relationships at open. |
+
+## Extension points grounded in source data
+
+These are constraints for a later feature proposal. The first implementation adds only the three views above.
+
+| Possible extension | Evidence, representation and boundary |
+| --- | --- |
+| 1D computational elements | Distinguish a mesh edge connecting two computational nodes from a whole branch, a node-centred control volume and a 2D face. Geleenbeek declares `mesh1d_edge_nodes` with `start_index=0`, per-edge branch and offset. A future edge view can resolve endpoint IDs and branch relations, preserving source connectivity and index origin. Settle the intended physical support before naming a public element collection. |
+| Cross sections | `crsloc.ini` contains 2,456 spatial locations and `crsdef.ini` contains 3,210 definitions. Keep locations in a GeoDataFrame and definitions in a DataFrame joined by original `definitionId`. For example, location `W_245083_25.0` on branch `W_245083` at 25 m references `Geleenbeek_verbinding`. Preserve shared and unused definitions. In a read-only trial the pinned `CrossDefModel` read all definitions, while `CrossLocModel` rejected all locations on the extra field `locationtype=1d`. Use HYDROLIB's section parser, preserve extra input fields and validate the supported fields, following the structures precedent. |
+| Boundaries and lateral inflows | HYDROLIB's `ExtModel` read four boundaries and 341 laterals in the model's `extForceFileNew`. For 1D boundaries resolve `nodeId` against network nodes. Laterals can use node, branch and offset, or XY references. Separate located objects from tabular forcing definitions and time series, preserving references, quantities and units. Assess legacy `extForceFile` separately when supporting these inputs. |
+| 2D mesh | Keep topology and connectivity in native NetCDF arrays. Materialize polygons as a GeoDataFrame for an explicit face selection. Respect fill values and connectivity index origins. Spatial selection may require a coordinate scan or index and should expose its cost. Test a bounded selection before promising whole-grid access. |
+| Simulation results | One schematization supports zero or many runs. Geleenbeek has map and history files despite blank explicit map/history filenames in the MDU. A separate results reader could open explicitly selected files and return labelled slices by quantity, time and spatial support. Validate mesh/station identity before joining to geometry. Open files in a bounded context, retain units, calendar and source IDs, and convert only a selected map or series to a GeoDataFrame or DataFrame. An xarray backend can slice before loading values using `isel` and `load` within the context. Index coordinates can still consume memory. Defer Dask, run discovery and any public results API until a results use case exists. [xarray open_dataset](https://docs.xarray.dev/en/stable/generated/xarray.open_dataset.html) |
+
+## Implementation sequence
+
+1. **Establish the integrity boundary (F01–F03, F07, F10).** Exercise the existing `_model.py` and `_network.py` readers through the two-branch fixture. For full 1D validation, retain the existing selective branch+node read and `Branch.position`. Verify declared files, 1D coordinates, CRS, unique IDs, branch references, offsets and compound members. Validate offset bounds even for nodes with explicit XY, while retaining those explicit coordinates for the geometry.
+2. **Share tabular projections (F01–F06, F08).** In `_structures.py` return ordered records with typed native parameter values, including the pump-stage fallback and raw source mapping. Keep compound resolution, paths and diagnostics. Group validated rows by normalized structure type. Factor reusable frame assembly out of `_geopackage.py` into private `_frames.py`. Keep file-only geometry partitioning, JSON encoding and type coercion in the writer.
+3. **Introduce the public model (F01–F07, F10).** Add `model.py` with `Model.read`, properties, `crs` and one private `collections.abc.Mapping` implementation for per-type access. Its lookup builds only the requested type's detached frame. Reuse `_model.py` for path resolution. Export `Model` from the package root.
+4. **Connect both export routes (F06–F09).** Implement `Model.to_geopackage` over the same validated records, per-type names and packaged style selection. Update `_styles.py` to accept the layer-to-QML mapping. Route `export_fm_model` through the public model and preserve `export_model is export_fm_model`. Share destination validation. The function must reject an invalid or occupied destination before opening the MDU, even if the MDU is missing. Keep the final exclusive publication check, CLI flags, error status, printed path and Pixi task.
+5. **Document the output transition and verify.** Update the English README with the notebook example, type discovery, open-time checks and QML editing instructions. Existing GeoPackages remain readable. For a newly exported package, repoint old QGIS layer references and update scripts using the old `structures` or `structure_lines` layers to read their type layers. Cover this deliberate schema change in tests and in the README.
+
+## Verification for implementation
+
+Use the locked Windows Pixi environment and `pixi run test`. The following are planned tests of the new API. The baseline run above covered the existing exporter only.
+
+| Criteria | Test and observable outcome |
+| --- | --- |
+| F01, F02, F03 | Open the existing two-branch fixture from a string and a Path. Assert frame classes, active geometry, ordered IDs, joins, lengths/offsets and full CRS equality. Compare explicit XY and interpolation, projected and geographic coordinates and both connectivity conventions. Missing or conflicting CRS fails at open. |
+| F04–F05 | Discover normalized types and select weir, pump and compound tables. Assert source order, per-type counts, fields and CRS, cross-type ordered member IDs and null geometry. Verify staged capacities, original casing, unknown types, safe layer names, an empty mapping and a missing-key lookup. |
+| F06 | Change a returned branch table, its geometry and nested values in a returned structure. Fetch again and export once using the same model. Assert source values everywhere and byte-identical input files. Compare source-based export to the compatibility function on the same fixtures. |
+| F07, F10 | A missing declared network/structure file, an invalid branch reference, an out-of-range offset or a broken compound fails during `Model.read`. Include the relevant input in the error. A model without declared structures succeeds. Instrument payload access and assert no 2D arrays or result files are read, no 1D source is reread during frame access/export, and handles close on success and failure. |
+| F08–F09 | Exercise the method, both Python function names and CLI. Adapt only assertions specific to the changed layer layout and QML binding. Compare type layers, counts, fields and dtypes, IDs, JSON, embedded QML and geometry, including all-null compounds, mixed-family types and a model with no structures. Retain existing SQLite integrity, publication-race, failure cleanup and command-exit checks. Add the occupied destination plus missing MDU case. Compare package contents logically since style timestamps vary. |
+
+## Interview record
+
+The standalone architect workflow (`D:/repositories/devtools/skills/architect/SKILL.md`) used the `grilling/SKILL.md` and `domain-modeling/SKILL.md` instructions directly under `~/.codex/skills/`. The `grill-with-docs` wrapper disables model invocation. A delegated read-only investigation checked the pinned HYDROLIB interfaces and the supplied model files. The domain terms and ownership decision live in these two plan files. [Repository guidance](../../../../AGENTS.md) · [devtools quality standard](https://github.com/d2hydro/devtools/blob/main/standards/software-quality.md)
+
+In round one, the user chose export of original model data, asked for compact tables per structure type in both Python and QGIS grouped under structures if possible, and required the model to be checked before use. A model without declared structures is valid. These answers replace the initial proposals for one combined table and for postponing all structure checks until first access.
+
+In round two, the user chose validation of supported 1D contents and relationships at open, replacement of the combined structure layers in new exports, and the shared `structures_` naming convention in QGIS. The user then explicitly confirmed the full design. The interview is complete. There are no outstanding architectural decisions for this implementation.

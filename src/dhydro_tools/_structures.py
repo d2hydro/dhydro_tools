@@ -1,4 +1,3 @@
-import json
 from enum import Enum
 from graphlib import CycleError, TopologicalSorter
 from math import isfinite
@@ -49,7 +48,7 @@ def read_structures(paths, branches, crs, mdu_directory, paths_relative_to_paren
                     if structure_type.casefold() == "compound":
                         members = _compound_members(configured, attributes)
                         members_by_compound[structure_id] = members
-                        attributes["structureIds"] = _json(members)
+                        attributes["structureIds"] = members
                         attributes["numStructures"] = len(members)
                         attributes["geometry"] = None
                     else:
@@ -62,14 +61,10 @@ def read_structures(paths, branches, crs, mdu_directory, paths_relative_to_paren
                 files[structure_id] = path
 
     _locate_compounds(rows, members_by_compound, files)
-    points = []
-    lines = []
+    by_type = {}
     for row in rows.values():
-        if isinstance(row["geometry"], (LineString, MultiLineString)):
-            lines.append(row)
-        else:
-            points.append(row)
-    return points, lines
+        by_type.setdefault(row["type"].casefold(), []).append(row)
+    return by_type
 
 
 def _attributes(configured):
@@ -90,8 +85,7 @@ def _attributes(configured):
         stage_values = configured["capacity"].split()
         if len(stage_values) > 1:
             try:
-                capacities = [_number(value) for value in stage_values]
-                values["capacity"] = _json(capacities)
+                values["capacity"] = [_number(value) for value in stage_values]
             except ValueError:
                 pass
     return values
@@ -103,7 +97,7 @@ def _attribute_value(value):
     if isinstance(value, FileModel):
         return value.filepath.as_posix() if value.filepath else None
     if isinstance(value, (list, tuple)):
-        return _json([_attribute_value(item) for item in value])
+        return [_attribute_value(item) for item in value]
     return value
 
 
@@ -119,11 +113,7 @@ def _source_parameters(section):
             parameters[entry.key] = [*previous, entry.value]
         else:
             parameters[entry.key] = entry.value
-    return _json(parameters)
-
-
-def _json(value):
-    return json.dumps(value, ensure_ascii=False, allow_nan=False)
+    return parameters
 
 
 def _compound_members(configured, attributes):
@@ -163,7 +153,7 @@ def _structure_geometry(configured, attributes, branches, crs, polyline_director
         y = [_number(value) for value in configured["ycoordinates"].split()]
         if count != len(x) or count != len(y):
             raise ValueError("numCoordinates does not match xCoordinates and yCoordinates")
-        attributes.update(numCoordinates=count, xCoordinates=_json(x), yCoordinates=_json(y))
+        attributes.update(numCoordinates=count, xCoordinates=x, yCoordinates=y)
         return _line(list(zip(x, y)))
 
     attributes["polylinefile"] = polyline

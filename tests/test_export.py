@@ -11,11 +11,16 @@ from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
 import numpy as np
+from geopandas import GeoDataFrame
+from geopandas.testing import assert_geodataframe_equal
 from netCDF4 import Dataset
 from pyogrio import list_layers, read_dataframe
 from pyproj import CRS, Geod
 
-from dhydro_tools import export_fm_model, export_model
+from dhydro_tools import Model, export_fm_model, export_model
+from dhydro_tools._frames import structure_frame
+from dhydro_tools._network import _ids, _numbers
+from dhydro_tools._structures import read_structures
 
 
 _WEIR = """
@@ -80,7 +85,7 @@ class ModelExportTest(unittest.TestCase):
         self.assertEqual(nodes.loc["mesh_middle", "offset"], 100)
         self.assertEqual(nodes.loc["mesh_middle", "offset_units"], "m")
 
-        structures = self.layer("structures").set_index("id")
+        structures = self.layer("structures_weir").set_index("id")
         self.assertEqual(structures.loc["upstream"].geometry.coords[0], (10, 40))
         self.assertEqual(structures.loc["upstream", "type"], "weir")
         self.assertEqual(structures.loc["upstream", "crestLevel"], 1.25)
@@ -105,17 +110,17 @@ class ModelExportTest(unittest.TestCase):
                 SELECT data_type FROM gpkg_contents WHERE table_name = 'layer_styles'
             """).fetchone(), ("attributes",))
         styles = {name: ET.fromstring(qml) for name, qml, _ in stored}
-        self.assertEqual(set(styles), {"branches", "computational_nodes", "structures"})
+        self.assertEqual(set(styles), {"branches", "computational_nodes", "structures_weir"})
         for name, qml, timestamp in stored:
             self.assertRegex(timestamp, r"^\d{4}-\d\d-\d\dT.+Z$")
             self.assertEqual(qml, files("dhydro_tools").joinpath(
                 "styles", f"{name}.qml"
             ).read_text(encoding="utf-8"))
         self.assertEqual(styles["branches"].find("renderer-v2").get("type"), "singleSymbol")
-        renderer = styles["structures"].find("renderer-v2")
-        self.assertEqual(renderer.get("attr"), 'lower("type")')
-        self.assertIsNotNone(renderer.find("categories/category[@value='weir']"))
-        self.assertIsNotNone(renderer.find("categories/category[@type='NULL']"))
+        renderer = styles["structures_weir"].find("renderer-v2")
+        self.assertEqual(renderer.get("type"), "singleSymbol")
+        self.assertEqual(renderer.find(".//Option[@name='color']").get("value"),
+                         "213,100,24,255")
 
     def test_derived_coordinates_geodesic_and_empty_structures(self):
         write_network(self.network, geographic=True, conventional_names=True)
@@ -131,8 +136,14 @@ class ModelExportTest(unittest.TestCase):
         self.assertAlmostEqual(actual.x, expected[0], places=9)
         self.assertAlmostEqual(actual.y, expected[1], places=9)
         self.assertEqual(nodes.crs.to_epsg(), 4326)
-        self.assertTrue(self.layer("structures").empty)
-        self.assertEqual(dict(list_layers(self.output))["structures"], "Point")
+        self.assertEqual(dict(list_layers(self.output)), {
+            "branches": "LineString", "computational_nodes": "Point", "layer_styles": None,
+        })
+        model = Model.read(self.mdu)
+        self.assertEqual(model.crs, CRS(4326))
+        self.assertEqual(len(model.structures), 0)
+        with self.assertRaises(KeyError):
+            model.structures["weir"]
 
     def test_offsets_keep_their_declared_units(self):
         write_network(self.network, offset_units="km")
@@ -169,8 +180,20 @@ class ModelExportTest(unittest.TestCase):
             ("features/second.ini", _UNKNOWN + """
             [Structure]
             id = pli
-            type = NewPolylineStructure
+            type = newLineStructure
             polylinefile = curve.pli
+
+            [Structure]
+            id = point
+            type = NewLineStructure
+            branchId = bend
+            chainage = 20
+
+            [Structure]
+            id = similarly_named
+            type = NewLineStructure_lines
+            branchId = bend
+            chainage = 30
             """),
             relative_to_parent=True,
         )
@@ -178,19 +201,33 @@ class ModelExportTest(unittest.TestCase):
             "Curve\n3 2\n10 10\n10 20\n30 20\nSecond part\n2 2\n5 5\n6 6\n",
             encoding="utf-8",
         )
-        export_fm_model(self.mdu, self.output)
+        model = Model.read(self.mdu)
+        model.to_geopackage(self.output)
 
-        points = self.layer("structures").set_index("id")
-        lines = self.layer("structure_lines").set_index("id")
-        self.assertEqual(list(points.index), ["colocated", "dispersed", "upstream", "second"])
+        self.assertEqual(list(model.structures),
+                         ["compound", "newlinestructure", "weir", "newstructure",
+                          "newlinestructure_lines"])
+        mixed = model.structures["newlinestructure"]
+        self.assertEqual(mixed.id.tolist(), ["line", "pli", "point"])
+        self.assertEqual(mixed.geom_type.tolist(), ["LineString", "MultiLineString", "Point"])
+        self.assertEqual(mixed["type"].tolist(),
+                         ["NewLineStructure", "newLineStructure", "NewLineStructure"])
+        points = self.layer("structures_compound").set_index("id")
+        lines = self.layer("structures_newlinestructure_lines").set_index("id")
+        self.assertEqual(list(points.index), ["colocated", "dispersed"])
+        self.assertEqual(self.layer("structures_weir")["id"].item(), "upstream")
         self.assertEqual(points.loc["colocated"].geometry.coords[0], (10, 40))
         self.assertEqual(json.loads(points.loc["colocated", "structureIds"]),
                          ["second", "upstream"])
         self.assertIsNone(points.loc["dispersed"].geometry)
         self.assertEqual(json.loads(points.loc["dispersed", "structureIds"]),
                          ["colocated", "line"])
-        self.assertEqual(points.loc["second", "type"], "NewStructure")
-        self.assertEqual(json.loads(points.loc["second", "source_parameters"])["customValue"], "15")
+        unknown = self.layer("structures_newstructure").iloc[0]
+        self.assertEqual(unknown["type"], "NewStructure")
+        self.assertEqual(json.loads(unknown["source_parameters"])["customValue"], "15")
+        self.assertEqual(self.layer("structures_newlinestructure")["id"].item(), "point")
+        self.assertEqual(self.layer("structures_newlinestructure_5flines")["id"].item(),
+                         "similarly_named")
 
         self.assertEqual(list(lines.loc["line"].geometry.geoms[0].coords),
                          [(5, 7), (6, 11), (8, 11)])
@@ -200,7 +237,7 @@ class ModelExportTest(unittest.TestCase):
         with closing(sqlite3.connect(self.output)) as database:
             style = database.execute("""
                 SELECT styleQML FROM layer_styles
-                WHERE f_table_name = 'structure_lines' AND useAsDefault = 1
+                WHERE f_table_name = 'structures_newlinestructure_lines' AND useAsDefault = 1
             """).fetchone()[0]
         self.assertEqual(style, files("dhydro_tools").joinpath(
             "styles", "structure_lines.qml"
@@ -224,9 +261,9 @@ class ModelExportTest(unittest.TestCase):
             """))
         (self.root / "line.pli").write_text("Line\n2 2\n1 1\n2 2\n", encoding="utf-8")
         export_fm_model(self.mdu, self.output)
-        self.assertEqual(self.layer("structures")["crestLevel"].item(), "absent-control.tim")
-        self.assertEqual(self.layer("structures")["crestWidth"].item(), 3)
-        self.assertEqual(self.layer("structure_lines")["polylinefile"].item(), "line.pli")
+        self.assertEqual(self.layer("structures_weir")["crestLevel"].item(), "absent-control.tim")
+        self.assertEqual(self.layer("structures_weir")["crestWidth"].item(), 3)
+        self.assertEqual(self.layer("structures_longculvert_lines")["polylinefile"].item(), "line.pli")
 
     def test_pump_stage_capacities_and_numeric_values_share_a_field(self):
         write_network(self.network)
@@ -250,8 +287,12 @@ class ModelExportTest(unittest.TestCase):
             startLevelSuctionSide = 64 65
             stopLevelSuctionSide = 63 64
             """))
-        export_fm_model(self.mdu, self.output)
-        pumps = self.layer("structures").set_index("id")
+        model = Model.read(self.mdu)
+        table = model.structures["pump"].set_index("id")
+        self.assertEqual(table.loc["single", "capacity"], 0.07)
+        self.assertEqual(table.loc["staged", "capacity"], [0.2, 0.7])
+        model.to_geopackage(self.output)
+        pumps = self.layer("structures_pump").set_index("id")
         self.assertEqual(float(pumps.loc["single", "capacity"]), 0.07)
         self.assertEqual(json.loads(pumps.loc["staged", "capacity"]), [0.2, 0.7])
         self.assertEqual(json.loads(pumps.loc["staged", "source_parameters"])["capacity"],
@@ -260,6 +301,8 @@ class ModelExportTest(unittest.TestCase):
     def test_crs_required_and_conflict_rejected(self):
         self.make_model()
         write_network(self.network, source_crs="unknown")
+        with self.assertRaisesRegex(ValueError, "source CRS is unknown"):
+            Model.read(self.mdu)
         with self.assertRaisesRegex(ValueError, "source CRS is unknown"):
             export_fm_model(self.mdu, self.output)
         with self.assertRaisesRegex(ValueError, "source CRS is unknown"):
@@ -271,7 +314,7 @@ class ModelExportTest(unittest.TestCase):
         self.output.unlink()
         write_network(self.network, source_crs="wkt")
         with self.assertRaisesRegex(ValueError, "conflicts with source CRS"):
-            export_fm_model(self.mdu, self.output, crs=4326)
+            Model.read(self.mdu, crs=4326)
         self.assertFalse(self.output.exists())
         export_fm_model(self.mdu, self.output, crs=28992)
 
@@ -289,6 +332,8 @@ class ModelExportTest(unittest.TestCase):
             with self.subTest(message=message):
                 self.make_model(("structures.ini", contents))
                 with self.assertRaisesRegex(ValueError, message):
+                    Model.read(self.mdu)
+                with self.assertRaisesRegex(ValueError, message):
                     export_fm_model(self.mdu, self.output)
                 self.assertFalse(self.output.exists())
 
@@ -297,8 +342,11 @@ class ModelExportTest(unittest.TestCase):
         self.make_model()
 
         self.output.write_bytes(b"existing")
-        with self.assertRaises(FileExistsError):
-            export_fm_model(self.mdu, self.output)
+        for exporter in (export_fm_model, export_model):
+            with self.assertRaisesRegex(FileExistsError, "Output already exists"):
+                exporter(self.root / "missing.mdu", self.output)
+            with self.assertRaisesRegex(ValueError, "Output path must end in .gpkg"):
+                exporter(self.root / "missing.mdu", self.root / "inspection.shp")
         self.assertEqual(self.output.read_bytes(), b"existing")
         self.output.unlink()
 
@@ -324,10 +372,147 @@ class ModelExportTest(unittest.TestCase):
         run = subprocess.run([*command, "--crs", "EPSG:28992"], capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(Path(run.stdout.strip()), self.output)
-        self.assertEqual(self.layer("structures")["id"].item(), "upstream")
+        self.assertEqual(self.layer("structures_weir")["id"].item(), "upstream")
+        expected = Model.read(self.mdu, crs=28992).to_geopackage(self.root / "python.gpkg")
+        self.assertEqual(list_layers(self.output).tolist(), list_layers(expected).tolist())
+        for layer, geometry in list_layers(expected):
+            if geometry is not None:
+                assert_geodataframe_equal(self.layer(layer), read_dataframe(expected, layer=layer))
+        style_query = "SELECT f_table_name, styleQML FROM layer_styles ORDER BY f_table_name"
+        with (
+            closing(sqlite3.connect(self.output)) as cli,
+            closing(sqlite3.connect(expected)) as python,
+        ):
+            self.assertEqual(cli.execute(style_query).fetchall(), python.execute(style_query).fetchall())
         repeat = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(repeat.returncode, 1)
         self.assertIn("Output already exists", repeat.stderr)
+
+    def test_model_tables_are_detached_from_source_and_export(self):
+        write_network(self.network, start_index=1, explicit_xy=True)
+        weir = _WEIR + "extraSetting = Keep both values\n"
+        self.make_model(("structures.ini", weir + _UNKNOWN + """
+            [Structure]
+            id = separate
+            type = weir
+            branchId = straight
+            chainage = 10
+            crestLevel = 2
+            crestWidth = 2.5
+
+            [Structure]
+            id = combined
+            type = compound
+            numStructures = 2
+            structureIds = upstream; separate
+        """))
+        original_files = {file: file.read_bytes() for file in self.root.iterdir()}
+        model = Model.read(str(self.mdu), crs=CRS(28992))
+        self.assertEqual(model.crs, CRS(28992))
+        branches = model.branches
+        nodes = model.computational_nodes
+        weirs = model.structures["weir"]
+        compounds = model.structures["compound"]
+        for frame in (branches, nodes, weirs, compounds):
+            self.assertIsInstance(frame, GeoDataFrame)
+            self.assertEqual(frame.geometry.name, "geometry")
+            self.assertEqual(frame.crs, model.crs)
+        self.assertEqual(branches.branch_id.tolist(), ["bend", "straight"])
+        self.assertEqual(branches.start_node_id.tolist(), ["start", "end"])
+        self.assertEqual(nodes.branch_id.tolist(), ["bend", "straight", "straight"])
+        self.assertEqual(nodes.geometry.iloc[0].coords[0], (9, 41))
+        self.assertEqual(weirs.geometry.iloc[0].coords[0], (10, 40))
+        self.assertIsNone(compounds.geometry.iloc[0])
+
+        branches["controle"] = True
+        branches.drop(1, inplace=True)
+        branches.loc[0, "geometry"] = None
+        weirs.at[0, "source_parameters"]["extraSetting"].clear()
+        compounds.at[0, "structureIds"].pop()
+        self.assertEqual(len(model.branches), 2)
+        self.assertNotIn("controle", model.branches)
+        self.assertEqual(model.structures["compound"].at[0, "structureIds"],
+                         ["upstream", "separate"])
+
+        self.assertEqual(model.to_geopackage(self.output), self.output)
+        self.assertEqual(len(self.layer("branches")), 2)
+        self.assertNotIn("controle", self.layer("branches"))
+        self.assertIsNotNone(self.layer("branches").geometry.iloc[0])
+        self.assertEqual(self.layer("structures_weir")["id"].tolist(),
+                         ["upstream", "separate"])
+        parameters = json.loads(self.layer("structures_weir")["source_parameters"].iloc[0])
+        self.assertEqual(parameters["extraSetting"], ["Keep this case", "Keep both values"])
+        self.assertIsNone(self.layer("structures_compound").geometry.item())
+        self.assertEqual(original_files, {file: file.read_bytes() for file in original_files})
+
+    def test_open_checks_missing_inputs_and_offsets_with_explicit_coordinates(self):
+        self.make_model(("structures.ini", _WEIR))
+        with self.assertRaisesRegex(ValueError, "network.nc"):
+            Model.read(self.mdu)
+        write_network(self.network, explicit_xy=True)
+        (self.root / "structures.ini").unlink()
+        with self.assertRaisesRegex(OSError, "structures.ini"):
+            Model.read(self.mdu)
+        self.make_model()
+        with Dataset(self.network, mode="r+") as data:
+            data["calc_node_offset"][0] = 201
+        with self.assertRaisesRegex(ValueError, "mesh_middle.*exceeds length"):
+            Model.read(self.mdu)
+
+    def test_read_only_loads_supported_inputs_once_and_closes_network(self):
+        write_network(self.network)
+        self.make_model(("structures.ini", _WEIR))
+        with Dataset(self.network, mode="r+") as data:
+            topology = data.createVariable("mesh2d", "i4")
+            topology.cf_role = "mesh_topology"
+            topology.topology_dimension = 2
+            topology.node_coordinates = "mesh2d_node_x"
+            data.createVariable("mesh2d_node_x", "f8", ("vertices",))[:] = np.arange(5)
+        (self.root / "map.nc").write_text("Not a readable dataset", encoding="utf-8")
+        opened = []
+        variables = set()
+
+        def open_network(*args, **kwargs):
+            dataset = Dataset(*args, **kwargs)
+            opened.append(dataset)
+            return dataset
+
+        def read_ids(variable):
+            variables.add(variable.name)
+            return _ids(variable)
+
+        def read_numbers(variable):
+            variables.add(variable.name)
+            return _numbers(variable)
+
+        with (
+            patch("dhydro_tools._network.Dataset", side_effect=open_network) as reader,
+            patch("dhydro_tools._network._ids", side_effect=read_ids),
+            patch("dhydro_tools._network._numbers", side_effect=read_numbers),
+            patch("dhydro_tools.model.read_structures", wraps=read_structures) as structures,
+            patch("dhydro_tools.model.structure_frame", wraps=structure_frame) as frame,
+        ):
+            model = Model.read(self.mdu)
+            self.assertFalse(opened[0].isopen())
+            self.assertEqual(list(model.structures), ["weir"])
+            self.assertIn("weir", model.structures)
+            frame.assert_not_called()
+            self.assertIn("source_geom_x", variables)
+            self.assertIn("calc_node_offset", variables)
+            self.assertFalse(any(name.startswith("mesh2d") for name in variables))
+            for _ in range(2):
+                self.assertEqual(len(model.branches), 2)
+                self.assertEqual(len(model.computational_nodes), 3)
+                self.assertEqual(len(model.structures["weir"]), 1)
+            model.to_geopackage(self.output)
+            reader.assert_called_once_with(self.network, mode="r")
+            structures.assert_called_once()
+
+            with Dataset(self.network, mode="r+") as data:
+                data["calc_node_offset"][0] = 201
+            with self.assertRaisesRegex(ValueError, "mesh_middle"):
+                Model.read(self.mdu)
+            self.assertFalse(opened[1].isopen())
 
     def make_model(self, *files, relative_to_parent=False):
         references = []
