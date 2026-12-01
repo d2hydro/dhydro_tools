@@ -4,11 +4,20 @@ channels = ["conda-forge"]
 platforms = ["win-64"]
 
 [dependencies]
-geopandas = "*"
-xarray ="*"
-lxml ="==5.4.0"
-
-
+geopandas = ">=1.0"
+lxml = "==5.4.0"
+numpy = "*"
+pandas = ">=2"
+pyogrio = ">=0.11"
+pyproj = ">=3.5"
+shapely = ">=2"
+xarray = "*"
 
 [pypi-dependencies]
-hydrolib-core ="*"
+dhydro-tools = { path = ".", editable = true }
+hydrolib-core = "==0.8.1"
+netcdf4 = ">=1.7"
+
+[tasks]
+export = "python -m dhydro_tools"
+test = "python -m unittest discover -s tests"
