@@ -26,7 +26,7 @@ def read_fourier_peaks(header, mesh, source):
     for start in range(0, len(var), block_size):
         area = slice(start, min(start + block_size, len(var)))
         positions = indices[area] if indices is not None else np.arange(area.start, area.stop)
-        values = _decode_speed(var[area], metadata, fill, source.factors[0])
+        values = decode_values(var[area], metadata, fill, source.factors[0])
         _check_magnitude(values, var.name, positions)
         speed[positions] = values
     return Peaks(speed, None, None)
@@ -91,11 +91,11 @@ def _read_block(var, time_dimension, times, space, metadata, fill, factor, unmar
     block = var.isel({time_dimension: times, spatial_dimension: space}).values
     if var.dims[0] != time_dimension:
         block = block.T
-    return _decode_speed(block, metadata, fill, factor, unmarked_missing=unmarked_missing)
+    return decode_values(block, metadata, fill, factor, unmarked_missing=unmarked_missing)
 
 
-def _decode_speed(raw, metadata, fill, factor, *, unmarked_missing=None):
-    """Mask packed values before applying CF scale, offset and speed units."""
+def decode_values(raw, metadata, fill, factor, *, unmarked_missing=None):
+    """Mask packed values before applying CF scale, offset and unit conversion."""
     unsigned = raw.dtype.kind == "i" and str(metadata.get("_Unsigned", "")).lower() == "true"
 
     def packed_attribute(value):

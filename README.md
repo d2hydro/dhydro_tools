@@ -161,6 +161,44 @@ The packaged `maximum_velocity_1d.qml`, `maximum_velocity_1d_nodes.qml`
 and `maximum_velocity_2d.qml` supply the line, point and polygon symbols.
 The export embeds styles with the selected legend.
 
+## Plot time series
+
+Select one location from a completed D-Flow FM run and write a new PNG or SVG.
+The MDU locates HIS for stations and structures, and MAP for mesh locations.
+
+```sh
+pixi run export_fm_plot DFM.mdu station.png --station OBS_001
+pixi run export_fm_plot DFM.mdu cell.svg --xy 195000 325000
+pixi run export_fm_plot DFM.mdu discharge.png --station OBS_001 --right-axis discharge
+```
+
+For a 1D node use `--node-id`. To select an edge or face by its native ID,
+use `--edge-id` or `--face-id`. Use `--layer NAME --source-index N` to select
+a zero-based position from a MAP or HIS layer listed above. Use
+`--structure-type` when a HIS structure index or ID matches several types.
+XY uses the grid's native projected coordinates and selects the containing
+2D cell. On a shared boundary the command lists the candidate cells.
+
+```python
+from dhydro_tools import Results, export_fm_plot, read_fm_timeseries
+
+series = read_fm_timeseries("DFM.mdu", station="OBS_001")
+series = Results.read("DFM_his.nc", source="his").time_series(station="OBS_001")
+export_fm_plot("DFM.mdu", "structure.svg", structure="WEIR_001", signed_velocity=True)
+```
+
+The DataFrame uses the stored simulation times and gives levels in m,
+velocity in m/s, or discharge in m³/s. Its `attrs` contain the location,
+native variables, time axes and missing-series messages. The graph shows
+the two end nodes of a 1D edge or both sides of a HIS structure. Each pair
+of stored levels can enclose a light-blue water column. Missing data appear
+as gaps or a message. `--signed-velocity` uses an oriented speed series
+where available. FOUR provides maxima only. To plot a standalone file,
+pass its MAP or HIS path with the same location selector.
+
+Pixi includes Matplotlib. For a pip installation, use `dhydro-tools[plot]`
+for image export.
+
 ## Run the tests
 
 ```sh

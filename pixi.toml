@@ -6,6 +6,7 @@ platforms = ["win-64"]
 [dependencies]
 geopandas = ">=1.0"
 lxml = "==5.4.0"
+matplotlib-base = ">=3.8"
 numpy = "*"
 pandas = ">=2"
 pyogrio = ">=0.11"
@@ -21,4 +22,5 @@ netcdf4 = ">=1.7"
 [tasks]
 export_fm_model = "python -m dhydro_tools"
 export_fm_results = "python -m dhydro_tools._results_cli"
+export_fm_plot = "python -m dhydro_tools._plot_cli"
 test = "python -m unittest discover -s tests"

@@ -105,7 +105,7 @@ class Results:
 
     @classmethod
     def read(cls, map_path, *, crs=None, source="map"):
-        """Open a complete MAP, FOUR or HIS file for speed analysis."""
+        """Open a complete MAP, FOUR or HIS result file."""
         if source not in ("map", "fou", "his"):
             raise ValueError("source must be 'map', 'fou' or 'his'")
         path = Path(map_path).absolute()
@@ -122,6 +122,20 @@ class Results:
         result = cls(path, crs, identity, source)
         result._check_source()
         return result
+
+    def time_series(
+        self, *, station=None, structure=None, node_id=None, edge_id=None, face_id=None,
+        layer=None, source_index=None, xy=None, structure_type=None, domain=None,
+        right_axis="velocity", signed_velocity=False,
+    ) -> pd.DataFrame:
+        """Read stored time series at one native MAP or HIS location."""
+        from ._locations import select_location
+        from ._timeseries import read_selected
+
+        selection = select_location(
+            station, structure, node_id, edge_id, face_id, layer, source_index, xy, structure_type, domain,
+        )
+        return read_selected(self, selection, right_axis, signed_velocity)
 
     def maximum_velocity(self, domain="auto") -> MaximumVelocity:
         """Return peak speeds in m/s on native mesh elements or HIS features.

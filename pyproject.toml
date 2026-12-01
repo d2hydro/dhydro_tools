@@ -20,6 +20,9 @@ dependencies = [
     "xarray>=2024.7",
 ]
 
+[project.optional-dependencies]
+plot = ["matplotlib>=3.8"]
+
 [project.scripts]
 dhydro-export = "dhydro_tools.__main__:main"
 

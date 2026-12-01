@@ -324,7 +324,11 @@ def read_time(dataset, source):
     """Validate the original CF time axis and format peak times for export."""
     if not source.time:
         raise ValueError(f"{', '.join(source.names)}: missing CF time coordinate")
-    time = dataset[source.time]
+    return read_time_axis(dataset[source.time])
+
+
+def read_time_axis(time):
+    """Validate a CF time coordinate and retain its original offsets."""
     values = time[:]
     if (
         not len(values) or np.ma.getmaskarray(values).any()

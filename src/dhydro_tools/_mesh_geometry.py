@@ -230,13 +230,13 @@ def _axes(dataset, owner, location, *, required=False):
     return ()
 
 
-def _read_xy(axes):
+def _read_xy(axes, section=slice(None)):
     if not axes:
         raise ValueError("Missing geometry XY coordinates")
     x, y = axes
     if x.ndim != 1 or x.dimensions != y.dimensions:
         raise ValueError(f"{x.name}, {y.name}: XY coordinates must share a single dimension")
-    return np.column_stack([np.ma.asarray(var[:], dtype=float).filled(np.nan) for var in axes])
+    return np.column_stack([np.ma.asarray(var[section], dtype=float).filled(np.nan) for var in axes])
 
 
 def _coordinate_bounds(dataset, axes):

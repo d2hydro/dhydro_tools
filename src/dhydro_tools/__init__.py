@@ -2,10 +2,13 @@ from pathlib import Path
 
 from ._classification import Classification
 from ._geopackage import geopackage_destination
+from ._plot import export_fm_plot
+from ._timeseries import read_fm_timeseries
 from .model import Model
 from .results import Results, _export_mdu_results
 
-__all__ = ["Classification", "Model", "Results", "export_fm_model", "export_fm_results"]
+__all__ = ["Classification", "Model", "Results", "export_fm_model", "export_fm_plot",
+           "export_fm_results", "read_fm_timeseries"]
 
 
 def export_fm_model(mdu_path, output_path, *, crs=None) -> Path:

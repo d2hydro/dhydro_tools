@@ -313,7 +313,7 @@ def _indices(variable, count):
     return indices
 
 
-def _read_crs(dataset, spatial_variables, requested):
+def _read_crs(dataset, spatial_variables, requested, *, required=True):
     source_crs = []
     for variable in spatial_variables:
         if variable is None:
@@ -334,7 +334,7 @@ def _read_crs(dataset, spatial_variables, requested):
 
     explicit = CRS.from_user_input(requested) if requested is not None else None
     if not source_crs:
-        if explicit is None:
+        if explicit is None and required:
             raise ValueError("source CRS is unknown; supply crs= or --crs")
         return explicit
     original = source_crs[0]
