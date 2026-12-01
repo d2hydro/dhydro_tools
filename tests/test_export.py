@@ -17,7 +17,7 @@ from netCDF4 import Dataset
 from pyogrio import list_layers, read_dataframe
 from pyproj import CRS, Geod
 
-from dhydro_tools import Model, export_fm_model, export_model
+from dhydro_tools import Model, export_fm_model
 from dhydro_tools._frames import structure_frame
 from dhydro_tools._network import _ids, _numbers
 from dhydro_tools._structures import read_structures
@@ -54,9 +54,6 @@ class ModelExportTest(unittest.TestCase):
         self.mdu = self.root / "model.mdu"
         self.network = self.root / "network.nc"
         self.output = self.root / "inspection.gpkg"
-
-    def test_legacy_export_name_is_an_alias(self):
-        self.assertIs(export_model, export_fm_model)
 
     def test_export_network_coordinates_attributes_and_styles(self):
         write_network(self.network, start_index=1, explicit_xy=True)
@@ -342,7 +339,7 @@ class ModelExportTest(unittest.TestCase):
         self.make_model()
 
         self.output.write_bytes(b"existing")
-        for exporter in (export_fm_model, export_model):
+        for exporter in (export_fm_model):
             with self.assertRaisesRegex(FileExistsError, "Output already exists"):
                 exporter(self.root / "missing.mdu", self.output)
             with self.assertRaisesRegex(ValueError, "Output path must end in .gpkg"):

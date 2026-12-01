@@ -17,6 +17,7 @@ dependencies = [
     "pyogrio>=0.11",
     "pyproj>=3.5",
     "shapely>=2",
+    "xarray>=2024.7",
 ]
 
 [project.scripts]

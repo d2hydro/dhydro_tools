@@ -1,0 +1,192 @@
+from dataclasses import dataclass
+
+import numpy as np
+import shapely
+
+from ._map import (
+    _STANDARD_QUANTITIES,
+    TimeAxis,
+    Velocity,
+    _instantaneous_velocity,
+    _select_velocity,
+    _speed_factor,
+    _time_coordinate,
+    read_time,
+    variable,
+)
+from ._mesh_geometry import _axes, _check_coordinate_semantics, _identifier, _read_xy
+from ._network import _read_crs
+from ._velocity import Peaks, reduce_velocity
+
+_STRUCTURE_TYPES = {"weirgen": "weir", "cmpstru": "compound"}
+_STATION_QUANTITIES = {"x_velocity": "x", "y_velocity": "y", "velocity_magnitude": "magnitude"}
+
+
+@dataclass(frozen=True)
+class StructurePeaks:
+    structure_type: str
+    variable: str
+    units: str
+    ids: object
+    geometries: np.ndarray
+    time: TimeAxis
+    peaks: Peaks
+
+
+def read_structure_peaks(header, path, requested_crs):
+    """Reduce named structure speed series and retain their HIS geometries."""
+    groups = []
+    names = {name.casefold(): name for name in header.variables}
+    spatial_variables = []
+    xy_variables = []
+    time_axes = {}
+    for name, var in header.variables.items():
+        prefix, separator, quantity = name.lower().rpartition("_")
+        id_name = names.get(f"{prefix}_id")
+        if not (separator and quantity == "velocity" and id_name and prefix != "station"):
+            continue
+        ids_var = header[id_name]
+        dimension = ids_var.dimensions[0] if ids_var.ndim else None
+        time_name = _time_coordinate(header, var, dimension)
+        if var.ndim != 2 or dimension not in var.dimensions or not time_name:
+            raise ValueError(f"{path.name}: {name} must use a structure dimension and a CF time axis")
+        size = len(header.dimensions[dimension])
+        if not size:
+            continue
+        units = getattr(var, "units", "")
+        factor = _speed_factor(units)
+        if factor is None or not isinstance(var.dtype, np.dtype) or var.dtype.kind not in "iuf":
+            raise ValueError(f"{path.name}: {name} needs numeric values and speed units, got {units!r}")
+        ids = _identifier(ids_var, dimension, slice(0, size))
+        if ids.isna().any():
+            raise ValueError(f"{path.name}: {name} has missing structure IDs")
+
+        source = Velocity((name,), "absolute", dimension, time_name, (units,), (factor,), None)
+        if time_name not in time_axes:
+            time_axes[time_name] = read_time(header, source)
+        time = time_axes[time_name]
+        # D-Flow FM HIS structure fields can store -999 without a CF fill attribute.
+        peaks = reduce_velocity(path, header, size, source, time, unmarked_missing=-999)
+        shapes, container, axes = _feature_geometries(header, var, dimension, size)
+        groups.append(StructurePeaks(
+            _STRUCTURE_TYPES.get(prefix, prefix), name, units, ids, shapes, time, peaks,
+        ))
+        spatial_variables.extend([var, container, *axes])
+        xy_variables.extend(axes)
+
+    crs = None
+    if groups:
+        crs = _read_crs(header, spatial_variables, requested_crs)
+        _check_coordinate_semantics(crs, xy_variables)
+    return groups, crs
+
+
+@dataclass(frozen=True)
+class StationPeaks:
+    source: Velocity
+    ids: object
+    names: object
+    geometries: np.ndarray
+    crs: object
+    time: TimeAxis
+    peaks: Peaks
+
+
+def read_station_peaks(header, path, requested_crs):
+    """Reduce station velocity series and keep the original station locations."""
+    variables = {name.casefold(): var for name, var in header.variables.items()}
+    name_var = variables.get("station_name")
+    id_var = variables.get("station_id", name_var)
+    if id_var is None or not id_var.ndim:
+        return None, "no observation station IDs"
+    dimension = id_var.dimensions[0]
+    size = len(header.dimensions[dimension])
+    candidates = {}
+    rejected = []
+    for name, var in variables.items():
+        if dimension not in var.dimensions:
+            continue
+        standard = getattr(var, "standard_name", "").lower()
+        kind = _STANDARD_QUANTITIES.get(standard, _STATION_QUANTITIES.get(name))
+        if kind is None:
+            continue
+        source, reason = _instantaneous_velocity(header, var, kind, dimension)
+        if source is None:
+            rejected.append(f"{var.name}: {reason}")
+        else:
+            candidates.setdefault(kind, []).append(source)
+    source = _select_velocity(header, "HIS stations", candidates, rejected)
+    if source is None or not size:
+        detail = ". " + "; ".join(rejected) if rejected else ""
+        return None, f"no observation station velocity series{detail}"
+
+    section = slice(0, size)
+    ids = _identifier(id_var, dimension, section)
+    if ids.isna().any() or ids.duplicated().any():
+        raise ValueError(f"{path.name}: observation station IDs must be present and unique")
+    names = _identifier(name_var, dimension, section) if name_var is not None else None
+    fields = [header[name] for name in source.names]
+    geometry_var = next((var for var in fields if getattr(var, "geometry", "")), None)
+    if geometry_var is not None:
+        shapes, container, axes = _feature_geometries(header, geometry_var, dimension, size)
+        if container.geometry_type.lower() != "point" or any(shape is None for shape in shapes):
+            raise ValueError(f"{container.name}: expected one point per observation station")
+    else:
+        container = None
+        declared_axes = [xy for var in fields if (xy := _axes(header, var, ""))]
+        axes = declared_axes[0] if declared_axes else ()
+        if not axes:
+            axes = tuple(variables.get(f"station_{axis}_coordinate") for axis in "xy")
+        if any(var is None or var.dimensions != (dimension,) for var in axes):
+            raise ValueError(f"{path.name}: missing XY coordinates on the observation station dimension")
+        coordinates = _read_xy(axes)
+        if any(other[0].dimensions != (dimension,) or not np.array_equal(coordinates, _read_xy(other))
+               for other in declared_axes[1:]):
+            raise ValueError(f"{path.name}: observation station velocity components have different coordinates")
+        if not np.isfinite(coordinates).all():
+            raise ValueError(f"{path.name}: invalid observation station coordinates")
+        shapes = shapely.points(coordinates)
+    crs = _read_crs(header, [*fields, container, *axes], requested_crs)
+    _check_coordinate_semantics(crs, axes)
+    time = read_time(header, source)
+    peaks = reduce_velocity(path, header, size, source, time)
+    return StationPeaks(source, ids, names, shapes, crs, time, peaks), ""
+
+
+def _feature_geometries(dataset, var, dimension, size):
+    name = getattr(var, "geometry", "")
+    if not name:
+        return np.full(size, None, dtype=object), None, ()
+
+    container = variable(dataset, name)
+    axes = _axes(dataset, container, "node", required=True)
+    xy = _read_xy(axes)
+    shape_type = getattr(container, "geometry_type", "").lower()
+    count_name = getattr(container, "node_count", "")
+    if count_name:
+        count_var = variable(dataset, count_name)
+        counts = np.ma.asarray(count_var[:])
+        if count_var.dimensions != (dimension,) or counts.dtype.kind not in "iu" or counts.mask.any():
+            raise ValueError(f"{name}: invalid node counts on {dimension}")
+    elif shape_type == "point" and axes[0].dimensions == (dimension,):
+        counts = np.ones(size, dtype="int64")
+    else:
+        raise ValueError(f"{name}: missing geometry node counts")
+    if np.any(counts < 0) or counts.sum() != len(xy) or not np.isfinite(xy).all():
+        raise ValueError(f"{name}: invalid geometry coordinates or node counts")
+
+    if shape_type not in {"line", "point"} or getattr(container, "part_node_count", ""):
+        raise ValueError(f"{name}: expected single-part line or point geometry")
+    bounds = np.r_[0, np.cumsum(counts, dtype="int64")]
+    shapes = np.full(size, None, dtype=object)
+    for index in np.flatnonzero(counts):
+        coordinates = xy[bounds[index]:bounds[index + 1]]
+        if shape_type == "point" and len(coordinates) == 1:
+            shapes[index] = shapely.Point(coordinates[0])
+        elif shape_type == "line" and len(coordinates) >= 2:
+            line = shapely.LineString(coordinates)
+            if line.is_valid and line.length > 0:
+                shapes[index] = line
+        if shapes[index] is None:
+            raise ValueError(f"{name}: invalid geometry for feature index {index}")
+    return shapes, container, axes

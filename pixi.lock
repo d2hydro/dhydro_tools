@@ -1968,6 +1968,7 @@ packages:
   - pyogrio>=0.11
   - pyproj>=3.5
   - shapely>=2
+  - xarray>=2024.7
   requires_python: '>=3.10'
 - pypi: https://files.pythonhosted.org/packages/05/ad/0d8bc0294be0dd25877c1acf5f3bf253c5e03c4c32f86abde6be5c0e453e/meshkernel-6.0.1-py3-none-win_amd64.whl
   name: meshkernel

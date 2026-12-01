@@ -20,6 +20,14 @@ def node_frame(nodes, crs):
     return _frame(nodes, columns, crs)
 
 
+def observation_frame(observation_points, crs):
+    columns = {
+        "name": "string", "location_type": "string", "branch_id": "string",
+        "chainage": "float64", "chainage_units": "string", "x": "float64", "y": "float64",
+    }
+    return _frame(observation_points, columns, crs)
+
+
 def structure_frame(rows, crs, *, mixed_dtype="object"):
     """Build a frame with the common fields and the fields present in these rows."""
     field_names = {name.casefold(): name for name in
