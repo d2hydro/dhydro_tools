@@ -15,9 +15,9 @@ pixi run export path/to/model.mdu path/to/inspection.gpkg --crs EPSG:28992
 In the Pixi Python environment, call the same export directly.
 
 ```python
-from dhydro_tools import export_model
+from dhydro_tools import export_fm_model
 
-output = export_model("path/to/model.mdu", "path/to/inspection.gpkg", crs="EPSG:28992")
+output = export_fm_model("path/to/model.mdu", "path/to/inspection.gpkg", crs="EPSG:28992")
 ```
 
 Supply the model's source CRS when the network CRS is unknown. A known source

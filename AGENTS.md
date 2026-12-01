@@ -32,6 +32,7 @@ Future extensions may support exporting reproducible model modifications as GIS 
 - Minimize dependencies and justify new ones.
 - Keep user interface dependencies separate from core dependencies.
 - Write readable Python code using descriptive, domain-specific names.
+- Align public Python API names and usage patterns with the [Ribasim Python API](https://ribasim.org/reference/python/) for comparable workflows.
 - Avoid hardcoded paths and project-specific assumptions.
 - Test against small, representative D-HYDRO models.
 - Test core functionality independently of user interfaces.

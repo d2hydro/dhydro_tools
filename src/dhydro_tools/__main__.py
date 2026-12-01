@@ -1,6 +1,6 @@
 from argparse import ArgumentParser
 
-from . import export_model
+from . import export_fm_model
 
 
 def main(argv=None):
@@ -11,7 +11,7 @@ def main(argv=None):
     parser.add_argument("--crs", help="source CRS, for example EPSG:28992")
     arguments = parser.parse_args(argv)
     try:
-        output = export_model(arguments.mdu_path, arguments.output_path, crs=arguments.crs)
+        output = export_fm_model(arguments.mdu_path, arguments.output_path, crs=arguments.crs)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
     print(output)

@@ -15,7 +15,7 @@ from netCDF4 import Dataset
 from pyogrio import list_layers, read_dataframe
 from pyproj import CRS, Geod
 
-from dhydro_tools import export_model
+from dhydro_tools import export_fm_model, export_model
 
 
 _WEIR = """
@@ -50,12 +50,15 @@ class ModelExportTest(unittest.TestCase):
         self.network = self.root / "network.nc"
         self.output = self.root / "inspection.gpkg"
 
+    def test_legacy_export_name_is_an_alias(self):
+        self.assertIs(export_model, export_fm_model)
+
     def test_export_network_coordinates_attributes_and_styles(self):
         write_network(self.network, start_index=1, explicit_xy=True)
         self.make_model(("structures.ini", _WEIR))
         original_files = {file: file.read_bytes() for file in self.root.iterdir()}
 
-        self.assertEqual(export_model(self.mdu, self.output), self.output)
+        self.assertEqual(export_fm_model(self.mdu, self.output), self.output)
         self.assertEqual(original_files, {file: file.read_bytes() for file in original_files})
 
         branches = self.layer("branches").set_index("branch_id")
@@ -117,7 +120,7 @@ class ModelExportTest(unittest.TestCase):
     def test_derived_coordinates_geodesic_and_empty_structures(self):
         write_network(self.network, geographic=True, conventional_names=True)
         self.make_model()
-        export_model(self.mdu, self.output)
+        export_fm_model(self.mdu, self.output)
 
         nodes = self.layer("computational_nodes").set_index("node_id")
         geod = Geod(ellps="WGS84")
@@ -134,7 +137,7 @@ class ModelExportTest(unittest.TestCase):
     def test_offsets_keep_their_declared_units(self):
         write_network(self.network, offset_units="km")
         self.make_model()
-        export_model(self.mdu, self.output)
+        export_fm_model(self.mdu, self.output)
         nodes = self.layer("computational_nodes").set_index("node_id")
         self.assertEqual(nodes.loc["mesh_middle", "offset"], 0.1)
         self.assertEqual(nodes.loc["mesh_middle", "offset_units"], "km")
@@ -175,7 +178,7 @@ class ModelExportTest(unittest.TestCase):
             "Curve\n3 2\n10 10\n10 20\n30 20\nSecond part\n2 2\n5 5\n6 6\n",
             encoding="utf-8",
         )
-        export_model(self.mdu, self.output)
+        export_fm_model(self.mdu, self.output)
 
         points = self.layer("structures").set_index("id")
         lines = self.layer("structure_lines").set_index("id")
@@ -220,7 +223,7 @@ class ModelExportTest(unittest.TestCase):
             crestWidth = 3
             """))
         (self.root / "line.pli").write_text("Line\n2 2\n1 1\n2 2\n", encoding="utf-8")
-        export_model(self.mdu, self.output)
+        export_fm_model(self.mdu, self.output)
         self.assertEqual(self.layer("structures")["crestLevel"].item(), "absent-control.tim")
         self.assertEqual(self.layer("structures")["crestWidth"].item(), 3)
         self.assertEqual(self.layer("structure_lines")["polylinefile"].item(), "line.pli")
@@ -247,7 +250,7 @@ class ModelExportTest(unittest.TestCase):
             startLevelSuctionSide = 64 65
             stopLevelSuctionSide = 63 64
             """))
-        export_model(self.mdu, self.output)
+        export_fm_model(self.mdu, self.output)
         pumps = self.layer("structures").set_index("id")
         self.assertEqual(float(pumps.loc["single", "capacity"]), 0.07)
         self.assertEqual(json.loads(pumps.loc["staged", "capacity"]), [0.2, 0.7])
@@ -258,19 +261,19 @@ class ModelExportTest(unittest.TestCase):
         self.make_model()
         write_network(self.network, source_crs="unknown")
         with self.assertRaisesRegex(ValueError, "source CRS is unknown"):
-            export_model(self.mdu, self.output)
+            export_fm_model(self.mdu, self.output)
         with self.assertRaisesRegex(ValueError, "source CRS is unknown"):
             write_network(self.network, source_crs="underspecified")
-            export_model(self.mdu, self.output)
+            export_fm_model(self.mdu, self.output)
         self.assertFalse(self.output.exists())
-        export_model(self.mdu, self.output, crs="EPSG:28992")
+        export_fm_model(self.mdu, self.output, crs="EPSG:28992")
         self.assertEqual(self.layer("branches").crs.to_epsg(), 28992)
         self.output.unlink()
         write_network(self.network, source_crs="wkt")
         with self.assertRaisesRegex(ValueError, "conflicts with source CRS"):
-            export_model(self.mdu, self.output, crs=4326)
+            export_fm_model(self.mdu, self.output, crs=4326)
         self.assertFalse(self.output.exists())
-        export_model(self.mdu, self.output, crs=28992)
+        export_fm_model(self.mdu, self.output, crs=28992)
 
     def test_invalid_structures_report_the_object(self):
         write_network(self.network)
@@ -286,7 +289,7 @@ class ModelExportTest(unittest.TestCase):
             with self.subTest(message=message):
                 self.make_model(("structures.ini", contents))
                 with self.assertRaisesRegex(ValueError, message):
-                    export_model(self.mdu, self.output)
+                    export_fm_model(self.mdu, self.output)
                 self.assertFalse(self.output.exists())
 
     def test_publication_preserves_existing_output_and_cleans_failed_export(self):
@@ -295,13 +298,13 @@ class ModelExportTest(unittest.TestCase):
 
         self.output.write_bytes(b"existing")
         with self.assertRaises(FileExistsError):
-            export_model(self.mdu, self.output)
+            export_fm_model(self.mdu, self.output)
         self.assertEqual(self.output.read_bytes(), b"existing")
         self.output.unlink()
 
         with patch("dhydro_tools._geopackage.write_styles", side_effect=RuntimeError("write failed")):
             with self.assertRaisesRegex(RuntimeError, "write failed"):
-                export_model(self.mdu, self.output)
+                export_fm_model(self.mdu, self.output)
         self.assertFalse(self.output.exists())
         self.assertEqual(set(self.root.iterdir()), {self.mdu, self.network})
 
@@ -310,7 +313,7 @@ class ModelExportTest(unittest.TestCase):
 
         with patch("dhydro_tools._geopackage.write_styles", side_effect=publish_competing_output):
             with self.assertRaises(FileExistsError):
-                export_model(self.mdu, self.output)
+                export_fm_model(self.mdu, self.output)
         self.assertEqual(self.output.read_bytes(), b"competing writer")
         self.assertEqual(set(self.root.iterdir()), {self.mdu, self.network, self.output})
 

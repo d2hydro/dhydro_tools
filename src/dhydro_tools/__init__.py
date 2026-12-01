@@ -6,11 +6,11 @@ from ._model import model_files
 from ._network import read_network
 from ._structures import read_structures
 
-__all__ = ["export_model"]
+__all__ = ["export_fm_model", "export_model"]
 
 
-def export_model(mdu_path, output_path, *, crs=None) -> Path:
-    """Export a model's 1D network and structures to a new styled GeoPackage.
+def export_fm_model(mdu_path, output_path, *, crs=None) -> Path:
+    """Export a D-Flow FM model's 1D network and structures to a styled GeoPackage.
 
     Supply the source CRS if the network does not declare it. Return the path
     to the GeoPackage.
@@ -28,3 +28,6 @@ def export_model(mdu_path, output_path, *, crs=None) -> Path:
     )
     write_geopackage(output, branches, nodes, points, lines, source_crs)
     return output
+
+
+export_model = export_fm_model
