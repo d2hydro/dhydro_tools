@@ -10,15 +10,15 @@ from ._network import _read_crs
 class MeshGeometry:
     """Read native geometry and model references for consecutive mesh batches."""
 
-    def __init__(self, dataset, mesh, source, requested_crs):
+    def __init__(self, dataset, mesh, source, requested_crs, *, additional_spatial=()):
         self.mesh = mesh
         topology = dataset[mesh.topology]
         self.connectivity = None if mesh.location == "node" else mesh_variable(
             dataset, topology, f"{mesh.location}_node_connectivity", f"{mesh.location}_nodes"
         )
         self.node_xy = _axes(dataset, topology, "node")
-        centre_xy = () if mesh.location == "node" else _axes(dataset, topology, mesh.location)
-        velocity = [dataset[name] for name in source.names]
+        self.centre_xy = () if mesh.location == "node" else _axes(dataset, topology, mesh.location)
+        velocity = [] if source is None else [dataset[name] for name in source.names]
         self.geometry, self.vertices = self._layout(dataset, topology, velocity)
         self.bounds = None
         self.nodes = None
@@ -29,7 +29,7 @@ class MeshGeometry:
             if self.vertices[-1] != len(self.nodes):
                 raise ValueError(f"{self.geometry.name}: incorrect total geometry node count")
         elif self.connectivity is None and mesh.location != "node":
-            self.bounds = _coordinate_bounds(dataset, centre_xy)
+            self.bounds = _coordinate_bounds(dataset, self.centre_xy)
             if self.bounds is None or self.mesh.domain == "1d":
                 raise ValueError(f"{mesh.topology}: missing {mesh.location} geometry")
         else:
@@ -38,12 +38,15 @@ class MeshGeometry:
             if mesh.location == "node" and self.node_xy[0].dimensions != (mesh.dimension,):
                 raise ValueError(f"{mesh.topology}: node coordinates must use {mesh.dimension}")
 
-        spatial = [topology, self.geometry, *velocity, *self.node_xy, *centre_xy, *geometry_xy]
+        spatial = [
+            *additional_spatial, topology, self.geometry, *velocity,
+            *self.node_xy, *self.centre_xy, *geometry_xy,
+        ]
         try:
             self.crs = _read_crs(dataset, spatial, requested_crs)
         except CRSError as error:
             raise ValueError(f"{mesh.topology}: invalid source CRS: {error}") from error
-        _check_coordinate_semantics(self.crs, (*self.node_xy, *centre_xy, *geometry_xy))
+        _check_coordinate_semantics(self.crs, (*self.node_xy, *self.centre_xy, *geometry_xy))
         self.element_id = mesh_variable(dataset, topology, f"{mesh.location}_id",
                                         f"{mesh.location}_id", f"{mesh.location}_ids")
         self.global_id = mesh_variable(dataset, topology, f"{mesh.location}_global_id",

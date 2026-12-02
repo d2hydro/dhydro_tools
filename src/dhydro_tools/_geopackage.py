@@ -20,12 +20,21 @@ def geopackage_destination(output_path):
     return path
 
 
-def write_geopackage(path, branches, nodes, structures, crs, *, observation_points=()):
+def write_geopackage(
+    path, branches, nodes, structures, crs, *,
+    observation_points=(), mesh2d_faces=None, links_1d2d=None, has_1d=True,
+):
     """Write all layers and publish the complete GeoPackage to a new path."""
-    layers = {
-        "branches": (branch_frame(branches, crs), "LineString", "branches.qml"),
-        "computational_nodes": (node_frame(nodes, crs), "Point", "computational_nodes.qml"),
-    }
+    layers = {}
+    if has_1d:
+        layers.update(
+            branches=(branch_frame(branches, crs), "LineString", "branches.qml"),
+            computational_nodes=(node_frame(nodes, crs), "Point", "computational_nodes.qml"),
+        )
+    if mesh2d_faces is not None and not mesh2d_faces.empty:
+        layers["mesh2d_faces"] = (mesh2d_faces, "Polygon", "mesh2d_faces.qml")
+    if links_1d2d is not None and not links_1d2d.empty:
+        layers["links_1d2d"] = (links_1d2d, "LineString", "links_1d2d.qml")
     if observation_points:
         layers["observation_points"] = (
             observation_frame(observation_points, crs), "Point", "observation_points.qml",

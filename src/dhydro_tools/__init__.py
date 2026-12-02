@@ -12,7 +12,7 @@ __all__ = ["Classification", "Model", "Results", "export_fm_model", "export_fm_p
 
 
 def export_fm_model(mdu_path, output_path, *, crs=None) -> Path:
-    """Export the 1D network, structures and observation points to a styled GeoPackage.
+    """Export the model network, structures and observation points to a styled GeoPackage.
 
     Supply the source CRS if the network does not declare it. Return the path
     to the GeoPackage.

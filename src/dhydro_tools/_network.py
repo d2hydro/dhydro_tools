@@ -1,9 +1,7 @@
 from dataclasses import dataclass
 from math import isclose, isfinite
-from pathlib import Path
 
 import numpy as np
-from netCDF4 import Dataset
 from pyproj import CRS
 from pyproj.exceptions import CRSError
 from shapely.geometry import LineString, Point
@@ -66,20 +64,6 @@ class Branch:
             *xy[segment], azimuth[segment], distance - segment_start
         )
         return Point(np.array([x, y]) / degrees)
-
-
-def read_network(path: Path, crs=None):
-    """Read branch centrelines and computational nodes from a 1D UGRID network."""
-    try:
-        with Dataset(path, mode="r") as dataset:
-            branches, branch_spatial = _read_branches(dataset)
-            mesh = _mesh_topology(dataset)
-            mesh_xy = _mesh_xy(dataset, mesh)
-            model_crs = _read_crs(dataset, [*branch_spatial, mesh, *mesh_xy], crs)
-            nodes = _read_nodes(dataset, mesh, mesh_xy, branches, model_crs)
-    except (OSError, ValueError) as error:
-        raise ValueError(f"Network {path}: {error}") from error
-    return branches, nodes, model_crs
 
 
 def _read_branches(dataset):

@@ -455,14 +455,11 @@ class ModelExportTest(unittest.TestCase):
 
     def test_read_only_loads_supported_inputs_once_and_closes_network(self):
         write_network(self.network)
+        write_mesh2d(self.network, contacts=[(0, 0), (1, 1)])
         self.make_model(("structures.ini", _WEIR))
-        with Dataset(self.network, mode="r+") as data:
-            topology = data.createVariable("mesh2d", "i4")
-            topology.cf_role = "mesh_topology"
-            topology.topology_dimension = 2
-            topology.node_coordinates = "mesh2d_node_x"
-            data.createVariable("mesh2d_node_x", "f8", ("vertices",))[:] = np.arange(5)
         (self.root / "map.nc").write_text("Not a readable dataset", encoding="utf-8")
+        with self.mdu.open("a", encoding="utf-8") as file:
+            file.write("[Output]\nMapFile = map.nc\n")
         opened = []
         variables = set()
 
@@ -480,7 +477,7 @@ class ModelExportTest(unittest.TestCase):
             return _numbers(variable)
 
         with (
-            patch("dhydro_tools._network.Dataset", side_effect=open_network) as reader,
+            patch("dhydro_tools._model_mesh.Dataset", side_effect=open_network) as reader,
             patch("dhydro_tools._network._ids", side_effect=read_ids),
             patch("dhydro_tools._network._numbers", side_effect=read_numbers),
             patch("dhydro_tools.model.read_structures", wraps=read_structures) as structures,
@@ -493,11 +490,12 @@ class ModelExportTest(unittest.TestCase):
             frame.assert_not_called()
             self.assertIn("source_geom_x", variables)
             self.assertIn("calc_node_offset", variables)
-            self.assertFalse(any(name.startswith("mesh2d") for name in variables))
             for _ in range(2):
                 self.assertEqual(len(model.branches), 2)
                 self.assertEqual(len(model.computational_nodes), 3)
                 self.assertEqual(len(model.structures["weir"]), 1)
+                self.assertEqual(len(model.mesh2d_faces), 3)
+                self.assertEqual(len(model.links_1d2d), 2)
             model.to_geopackage(self.output)
             reader.assert_called_once_with(self.network, mode="r")
             structures.assert_called_once()
@@ -610,6 +608,84 @@ def write_network(path, *, start_index=0, explicit_xy=False, geographic=False,
             variable(name, "i4", grid_mapping_name="transverse_mercator")
         else:
             variable(name, "i4", epsg=0, grid_mapping_name="Unknown projected")
+
+
+def write_mesh2d(
+    path, *, contacts=None, start_index=1, transposed=False, epsg=28992,
+    centers=True, bed=(-1.25, 0, -999), declared_bed=False,
+):
+    """Write two triangles, a quadrilateral and optional contacts in source order."""
+    with Dataset(path, mode="a") as data:
+        for name, size in (("face_vertices", 10), ("faces", 3), ("corners", 4), ("id_width", 12)):
+            data.createDimension(name, size)
+
+        def field(name, dtype, dims=(), values=None, **attrs):
+            var = data.createVariable(name, dtype, dims, fill_value=attrs.pop("fill", None))
+            var.setncatts(attrs)
+            if values is not None:
+                var[:] = values
+            return var
+
+        def identifiers(name, dimension, values):
+            chars = np.array([list(value.ljust(12)) for value in values], dtype="S1")
+            return field(name, "S1", (dimension, "id_width"), chars.reshape(-1, 12))
+
+        topology = field(
+            "mesh2d", "i4", cf_role="mesh_topology", topology_dimension=2,
+            node_coordinates="mesh2d_node_x mesh2d_node_y", face_dimension="faces",
+            face_node_connectivity="mesh2d_face_nodes",
+        )
+        mapping = {"grid_mapping": "mesh2d_crs"} if epsg is not None else {}
+        if mapping:
+            field("mesh2d_crs", "i4", epsg=epsg)
+        field(
+            "mesh2d_node_x", "f8", ("face_vertices",), [10, 14, 10, 58, 62, 62, 58, 100, 102, 100],
+            **mapping,
+        )
+        field("mesh2d_node_y", "f8", ("face_vertices",), [40, 40, 44, 42, 42, 46, 46, 39, 39, 42])
+        field("mesh2d_node_z", "f8", ("face_vertices",), np.full(10, -5.0), units="m")
+        indices = np.array([[0, 1, 2, -999], [3, 4, 5, 6], [7, 8, 9, -999]])
+        field(
+            "mesh2d_face_nodes", "i4", ("faces", "corners"),
+            np.where(indices >= 0, indices + start_index, -999), fill=-999, start_index=start_index,
+        )
+        identifiers("mesh2d_face_id", "faces", ["a", "b", "c"])
+        field("mesh2d_face_global_id", "i8", ("faces",), [40, 20, 10])
+        coordinates = []
+        if centers:
+            field("mesh2d_face_x", "f8", ("faces",), [13, 60, 100])
+            field("mesh2d_face_y", "f8", ("faces",), [41, 44, 40])
+            coordinates.extend(("mesh2d_face_x", "mesh2d_face_y"))
+        if bed is not None:
+            height_name = "cell_altitude" if declared_bed else "mesh2d_face_z"
+            field(height_name, "f8", ("faces",), bed, fill=-999, units="m", standard_name="altitude")
+            if declared_bed:
+                coordinates.append(height_name)
+        if coordinates:
+            topology.face_coordinates = " ".join(coordinates)
+        if contacts is None:
+            return
+
+        data.createDimension("contacts", len(contacts))
+        if "two" not in data.dimensions:
+            data.createDimension("two", 2)
+        pairs = np.asarray(contacts, dtype="int32").reshape(-1, 2)
+        pairs = np.where(pairs == -999, -999, pairs + start_index)
+        dims = ("contacts", "two")
+        roles = "CALCULATION:Node Mesh2D:Face"
+        name = "link1d2d"
+        if transposed:
+            dims, pairs = dims[::-1], pairs[:, ::-1].T
+            roles, name = "Mesh2D:Face CALCULATION:Node", "mesh_contacts"
+            field("composite_mesh", "i4", cf_role="parent_mesh_topology", mesh_contact="MESH_CONTACTS")
+        field(
+            name, "i4", dims, pairs, fill=-999, start_index=start_index,
+            cf_role="mesh_topology_contact", contact=roles,
+            contact_ids="contact_id", contact_long_names="contact_label", contact_type="contact_kind",
+        )
+        identifiers("contact_id", "contacts", [f"link-{index}" for index in range(len(contacts))])
+        identifiers("contact_label", "contacts", [f"Contact {index}" for index in range(len(contacts))])
+        field("contact_kind", "i4", ("contacts",), np.full(len(contacts), 3))
 
 
 if __name__ == "__main__":

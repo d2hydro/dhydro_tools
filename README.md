@@ -76,15 +76,24 @@ from dhydro_tools import Model
 model = Model.read("DFM.mdu", crs="EPSG:28992")
 branches = model.branches
 nodes = model.computational_nodes
+faces = model.mesh2d_faces
+links = model.links_1d2d
 stations = model.observation_points
 model.to_geopackage("inspection_python.gpkg")
 ```
 
-Open the GeoPackage in QGIS to use the embedded styles. It contains the 1D
-network, observation points and structures. Structure layers are named
+Open the GeoPackage in QGIS to use the embedded styles. It contains the available
+1D network, 2D cells, 1D–2D links, observation points and structures. Structure layers are named
 `structures_<type>` for points and `structures_<type>_lines` for lines.
 Structures without a location still appear in the attribute table. In Python,
 access a present type with `model.structures["weir"]`.
+
+`mesh2d_faces` shows the 2D cell boundaries. The `bed_level` and
+`bed_level_units` columns retain the stored cell bed elevation and its unit.
+Cells without a stored elevation have an empty `bed_level`, including models
+with elevations at the corners only. The `links_1d2d` layer uses light grey,
+translucent dotted lines with arrowheads at both ends to mark the connection
+between a 1D node and a 2D cell. The arrowheads stay fixed as flow changes.
 
 Use `--crs` or `crs=` if the source lacks a CRS. The examples use
 `EPSG:28992`. To change the default style for a model layer, save its QGIS

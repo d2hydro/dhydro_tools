@@ -28,6 +28,23 @@ def observation_frame(observation_points, crs):
     return _frame(observation_points, columns, crs)
 
 
+def empty_mesh2d_faces(crs):
+    columns = {
+        "source_index": "int64", "element_id": "string", "global_id": "string",
+        "bed_level": "float64", "bed_level_units": "string",
+    }
+    return _frame((), columns, crs)
+
+
+def empty_links_1d2d(crs):
+    columns = {
+        "source_index": "int64", "link_id": "string", "long_name": "string",
+        "contact_type": "Int64", "node_id": "string", "face_source_index": "int64",
+        "face_id": "string",
+    }
+    return _frame((), columns, crs)
+
+
 def structure_frame(rows, crs, *, mixed_dtype="object"):
     """Build a frame with the common fields and the fields present in these rows."""
     field_names = {name.casefold(): name for name in
