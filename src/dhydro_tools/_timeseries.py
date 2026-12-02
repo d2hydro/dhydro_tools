@@ -35,13 +35,14 @@ _STRUCTURE_LEGACY = {"pump", "weirgen", "orifice", "bridge", "culvert", "cmpstru
 def read_fm_timeseries(
     input_path, *, station=None, structure=None, node_id=None, edge_id=None, face_id=None,
     layer=None, source_index=None, xy=None, structure_type=None, domain=None,
-    right_axis="velocity", signed_velocity=False, crs=None,
+    right_axis="velocity", signed_velocity=False, crs=None, native_id_only=False,
 ) -> pd.DataFrame:
     """Read stored D-Flow FM series at one location from an MDU or NetCDF file."""
     from .results import Results
 
     selection = select_location(
         station, structure, node_id, edge_id, face_id, layer, source_index, xy, structure_type, domain,
+        native_id_only=native_id_only,
     )
     _check_quantity(right_axis, signed_velocity)
     path = Path(input_path)

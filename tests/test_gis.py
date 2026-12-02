@@ -63,6 +63,36 @@ class GISExportTest(unittest.TestCase):
         config.write_text(f'<dimrConfig xmlns="http://schemas.deltares.nl/dimr">{declarations}</dimrConfig>')
         return config
 
+    def test_locate_checks_exact_entrypoint_without_hashing(self):
+        config = self.dimr(self.root / "dimr_config.xml", ("fm", self.mdu.name))
+        gis.export(self.mdu)
+        with patch("dhydro_tools._gis_sources.digest", side_effect=AssertionError("Hashed a source")):
+            found = gis.locate(self.mdu)
+            self.assertEqual(found["status"], "existing")
+            self.assertEqual(Path(found["manifest"]), self.root / "gis/manifest.json")
+            self.assertEqual(gis.locate(config)["status"], "occupied")
+            second = self.mdu.with_name("Other.mdu")
+            second.touch()
+            self.assertEqual(gis.locate(second, self.root / "gis")["status"], "occupied")
+            self.assertEqual(gis.locate(config, self.out)["status"], "available")
+
+    def test_results_promotion_keeps_the_old_export_when_no_maps_are_produced(self):
+        gis.export(self.mdu, self.out)
+        manifest_path = self.out / "manifest.json"
+        original = manifest_path.read_bytes()
+        plot = self.out / "plots" / "keep.png"
+        plot.parent.mkdir()
+        plot.write_bytes(b"old figure")
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(["rebuild", str(self.out), "--results", "--json"]), 1)
+        self.assertEqual(json.loads(output.getvalue())["status"], "no_result_maps")
+        self.assertEqual(manifest_path.read_bytes(), original)
+        self.assertTrue(plot.is_file())
+        _hydraulic_history(self.his)
+        rebuilt = gis.rebuild(self.out, results=True)
+        self.assertTrue(rebuilt["options"]["results"])
+        self.assertFalse(plot.exists())
+
     def test_schematisation_only_inventories_results_without_reading_them(self):
         config = self.dimr(self.root / "dimr_config.xml", ("fm", self.mdu.name))
         outputs = [self.his.with_name(f"River_{kind}.nc") for kind in ("map", "fou", "his")]

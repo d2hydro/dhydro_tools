@@ -3,6 +3,7 @@
 Inspect D-HYDRO models and simulation results.
 
 - [Export a GIS directory](#export-a-gis-directory)
+- [Inspect models in QGIS](#inspect-models-in-qgis)
 - [Export and inspect a model](#export-and-inspect-a-model)
 - [Export maximum velocities](#export-maximum-velocities)
 - [Plot time series](#plot-time-series)
@@ -60,6 +61,59 @@ pixi run test
 Prefix the export examples with `pixi run` to use the development environment.
 For global installs, Pixi builds HYDROLIB-core and MeshKernel from the recipes
 in [conda](conda) and resolves the remaining runtime dependencies from conda-forge.
+
+## Inspect models in QGIS
+
+Use the **D-HYDRO Tools** toolbar in QGIS 3.44 LTR on Windows.
+
+- **Open D-HYDRO model** opens an MDU or DIMR configuration. You can also drag
+  the file into QGIS. If there is no GIS export, the plugin offers to create one.
+- **Open GIS export** opens `manifest.json` and the styled GeoPackages. You can
+  share the GIS directory for offline inspection.
+- Select the model group or one of its layers to validate, rebuild or import
+  results. **Import results** loads published maps or offers to rebuild with
+  results. Successful rebuilds clear the saved figures in `gis/plots`.
+- Select features in the active layer and choose **Plot selected objects** to
+  open the available time series. Rebuild an older export to add plot selectors
+  to its model layers.
+- **Runtime** shows the launcher, version, Git revision and status. Set the
+  path there if you use a custom location for the existing Pixi launcher.
+
+In **Settings**, choose a TOML file or use **Edit configuration…** to open a
+profile copy of the bundled [layer tree](dhydro_qgis/layer_tree.toml) in Notepad.
+The order in each `items` list controls the layer order. The first matching rule
+places a layer, so put exact names before patterns such as `structures_*`.
+Save the file and add the model again to apply the complete new layout. An
+already loaded or saved project keeps its own arrangement.
+
+### Develop the QGIS plugin
+
+Use **Settings → User Profiles → Open Active Profile Folder** in QGIS to find
+your profile. From this checkout, link the plugin to that profile and enable
+**D-HYDRO Tools** in the QGIS Plugin Manager.
+
+```powershell
+$profileDir = "$env:APPDATA\QGIS\QGIS3\profiles\default"
+pixi run --locked qgis-link "$profileDir"
+```
+
+Edits to the plugin are available after disabling and enabling it again or
+restarting QGIS. The plugin uses your global `dhydro-gis.exe` by default.
+When that runtime was installed editable from this checkout, Python package
+edits take effect on the next CLI call.
+
+Disable the plugin before removing the editable link.
+
+```powershell
+pixi run --locked qgis-unlink "$profileDir"
+```
+
+Run `pixi run --locked test` for the CLI and exporter. Use the QGIS Python
+launcher for the layout tests.
+
+```powershell
+& 'C:/Program Files/QGIS 3.44.15/bin/python-qgis-ltr.bat' -B -m unittest discover -s dhydro_qgis/tests
+```
 
 ## Export a GIS directory
 
@@ -206,9 +260,9 @@ between the model minimum and maximum. Tied class boundaries are merged.
 `bed_level_units` gives the elevation unit. Cells without a stored cell
 elevation, including grids with only corner elevations, have no fill.
 
-At 1:1000 and closer, QGIS also draws cell outlines and `links_1d2d`.
-The links are translucent, light grey dotted lines with an arrowhead at each
-end. The arrows mark the connection and stay fixed as flow changes.
+QGIS draws cell outlines at 1:1000 and closer. At 1:5000 and closer,
+`links_1d2d` shows translucent dashed lines with an arrowhead at each end.
+The arrows mark the connection and stay fixed as flow changes.
 
 Use `--crs` or `crs=` if the source lacks a CRS. The examples use
 `EPSG:28992`. To change the default style for a model layer, save its QGIS

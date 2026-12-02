@@ -41,13 +41,15 @@ class Selection:
     layer: str | None = None
     structure_type: str | None = None
     domain: str | None = None
+    native_id_only: bool = False
 
     @property
     def source(self):
         return "his" if self.kind in ("station", "structure") else "map"
 
 
-def select_location(station, structure, node_id, edge_id, face_id, layer, source_index, xy, structure_type, domain):
+def select_location(station, structure, node_id, edge_id, face_id, layer, source_index, xy, structure_type, domain,
+                    *, native_id_only=False):
     """Validate mutually exclusive selectors before opening source files."""
     if (layer is None) != (source_index is None):
         raise ValueError("Provide both layer and source_index")
@@ -57,6 +59,8 @@ def select_location(station, structure, node_id, edge_id, face_id, layer, source
     if len(selected) != 1:
         raise ValueError("Select exactly one station, structure, node_id, edge_id, face_id, layer/index or XY")
     kind, value = selected[0]
+    if type(native_id_only) is not bool or native_id_only and kind not in ("node", "edge", "face"):
+        raise ValueError("native_id_only applies to mesh IDs")
     if kind == "index":
         if isinstance(value, bool) or not isinstance(value, Integral) or value < 0:
             raise ValueError("source_index must be a nonnegative integer")
@@ -81,7 +85,7 @@ def select_location(station, structure, node_id, edge_id, face_id, layer, source
         if values.shape != (2,) or not np.isfinite(values).all():
             raise ValueError("xy must contain two finite coordinates")
         value = tuple(map(float, values))
-    return Selection(kind, value, layer, structure_type, domain)
+    return Selection(kind, value, layer, structure_type, domain, native_id_only)
 
 
 @dataclass(frozen=True)
@@ -103,6 +107,8 @@ def locate_mesh(dataset, selection):
         if domain is not None and f"{topology.topology_dimension}d" != domain:
             continue
         ids = _mesh_ids(dataset, topology, location)
+        if selection.native_id_only:
+            ids = ids[:1]
         if selection.kind != "xy" and selection.layer is None and not any(var is not None for var in ids):
             continue
         mesh = mesh_description(dataset, topology, location)
@@ -272,7 +278,8 @@ def locate_history(dataset, selection):
     matches = []
     for prefix, ids in var:
         structure_type = _STRUCTURE_TYPES.get(prefix, prefix)
-        if not ids.ndim or selection.structure_type not in (None, structure_type):
+        if not ids.ndim or (selection.structure_type is not None
+                            and selection.structure_type.casefold() != structure_type.casefold()):
             continue
         dimension = ids.dimensions[0]
         size = len(dataset.dimensions[dimension])

@@ -187,13 +187,14 @@ class ModelMeshTest(unittest.TestCase):
         self.assertEqual((colors[0], colors[-1]), ("43,131,186,255", "215,25,28,255"))
         renderer = ET.fromstring(saved["links_1d2d"]).find("renderer-v2")
         link_rule, = renderer.findall("./rules/rule")
-        self.assertEqual(link_rule.get("filter"), rules[-1].get("filter"))
+        self.assertEqual(link_rule.get("filter"), "@map_scale <= 5000")
         symbol = renderer.find(f"./symbols/symbol[@name='{link_rule.get('symbol')}']")
         self.assertEqual(symbol.get("alpha"), "0.65")
         line, first, last = symbol.findall("layer")
         self.assertEqual(line.get("class"), "SimpleLine")
-        self.assertEqual(line.find("./Option/Option[@name='line_style']").get("value"), "dot")
-        self.assertEqual(line.find("./Option/Option[@name='line_color']").get("value"), "184,184,184,255")
+        self.assertEqual(line.find("./Option/Option[@name='line_style']").get("value"), "dash")
+        self.assertEqual(line.find("./Option/Option[@name='line_color']").get("value").split(",")[:4],
+                         ["0", "0", "0", "255"])
         for layer, placement, angle in ((first, "FirstVertex", "180"), (last, "LastVertex", "0")):
             self.assertEqual(layer.get("class"), "MarkerLine")
             self.assertEqual(layer.find("./Option/Option[@name='placements']").get("value"), placement)

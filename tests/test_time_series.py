@@ -72,6 +72,15 @@ class TimeSeriesTest(unittest.TestCase):
         self.mdu.write_text("[Output]\nOutputDir = .\nMapFile = custom_map.nc\nHisFile = custom_his.nc\n",
                             encoding="utf-8")
 
+    def test_native_face_selection_never_substitutes_a_global_id(self):
+        _hydraulic_map(self.map)
+        with Dataset(self.map, "a") as data:
+            _variable(data, "Floodplain_face_global_id", "i4", ("cells",), [50, 60, 70])
+        self.assertFalse(read_fm_timeseries(self.map, face_id=50).empty)
+        with self.assertRaisesRegex(ValueError, "No MAP face"):
+            read_fm_timeseries(self.map, face_id=50, native_id_only=True)
+        self.assertFalse(read_fm_timeseries(self.map, face_id="01", native_id_only=True).empty)
+
     def test_his_station_uses_only_configured_his_and_stored_heights(self):
         _hydraulic_history(self.his)
         data = read_fm_timeseries(self.mdu, station="OBS_001")

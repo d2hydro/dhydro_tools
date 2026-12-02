@@ -115,6 +115,13 @@ def _component_path(directory, component):
     return resolve_input(work, component["input"].strip()).resolve()
 
 
+class MultipleModelRoots(ValueError):
+    def __init__(self, entry, matches):
+        self.matches = sorted(matches)
+        names = ", ".join(map(str, self.matches))
+        super().__init__(f"Multiple model roots for {entry}: {names}. Specify an output directory.")
+
+
 def model_root(entry, *, explicit_output):
     """Find the model directory from FM input declarations in enclosing DIMR files."""
     if export_scope(entry) == "dimr":
@@ -137,8 +144,7 @@ def model_root(entry, *, explicit_output):
     if len(roots) > 1:
         if explicit_output:
             return None
-        names = ", ".join(str(path) for path in sorted(matches))
-        raise ValueError(f"Multiple model roots for {entry}: {names}. Specify an output directory.")
+        raise MultipleModelRoots(entry, matches)
     return next(iter(roots), entry.parent)
 
 

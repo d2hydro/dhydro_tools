@@ -13,13 +13,13 @@ from ._timeseries import _series_label, read_fm_timeseries
 def export_fm_plot(
     input_path, output_path, *, station=None, structure=None, node_id=None, edge_id=None, face_id=None,
     layer=None, source_index=None, xy=None, structure_type=None, domain=None,
-    right_axis="velocity", signed_velocity=False, crs=None,
+    right_axis="velocity", signed_velocity=False, crs=None, native_id_only=False,
 ) -> Path:
     """Write a PNG or SVG of the stored series at one D-Flow FM location."""
     frame = _plot_data(
         input_path, output_path, station=station, structure=structure, node_id=node_id, edge_id=edge_id,
         face_id=face_id, layer=layer, source_index=source_index, xy=xy, structure_type=structure_type,
-        domain=domain, right_axis=right_axis, signed_velocity=signed_velocity, crs=crs,
+        domain=domain, right_axis=right_axis, signed_velocity=signed_velocity, crs=crs, native_id_only=native_id_only,
     )
     return _save_plot(frame, output_path)
 

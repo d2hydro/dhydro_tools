@@ -16,7 +16,9 @@ from . import _gis_manifest as catalog
 from . import Model, export_fm_plot
 from ._gis_faces import match_faces
 from ._gis_publish import check_packages, locked, publish, recover
-from ._gis_sources import Inventory, diagnostic, digest, export_scope, identity, locator, model_root
+from ._gis_sources import (
+    Inventory, MultipleModelRoots, components, diagnostic, digest, export_scope, identity, locator, model_root,
+)
 from ._locations import HIS_LAYERS
 from ._model import result_files
 from ._revision import generator
@@ -131,6 +133,39 @@ def _paths(manifest):
     return [p["path"] for p in manifest["products"] if p["kind"] == "geopackage"]
 
 
+def locate(entrypoint, output=None):
+    """Find a matching export or its destination without reading or hashing results."""
+    entry = Path(entrypoint).resolve(strict=True)
+    if not entry.is_file():
+        raise ValueError(f"Expected a model file: {entry}")
+    scope = export_scope(entry)
+    if scope == "dimr":
+        components(entry)
+    try:
+        model_directory = model_root(entry, explicit_output=output is not None)
+    except MultipleModelRoots as error:
+        return dict(status="ambiguous", entrypoint=str(entry), conflicts=list(map(str, error.matches)),
+                    diagnostics=[diagnostic("multiple_model_roots", error)])
+    root = Path(output).absolute() if output is not None else model_directory / "gis"
+    manifest_path = root / "manifest.json"
+    report = dict(status="available", entrypoint=str(entry), directory=str(root),
+                  manifest=str(manifest_path), diagnostics=[])
+    if not os.path.lexists(root):
+        return report
+    try:
+        old = catalog.read(root)
+        recorded = (root / old["entrypoint"]).resolve()
+        if recorded == entry:
+            report["status"] = "existing"
+            return report
+        message = f"{root} already contains a {export_scope(recorded).upper()} export from {recorded}."
+        report["conflicts"] = [str(recorded)]
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        message = f"Cannot use the existing destination {root}: {error}"
+    report.update(status="occupied", diagnostics=[diagnostic("occupied_destination", message)])
+    return report
+
+
 def export(entrypoint, output=None, *, crs=None, results=False):
     """Export the schematisation. Set results=True to include available result maps."""
     if not isinstance(results, bool):
@@ -183,8 +218,10 @@ def _entry(root, manifest, override):
     return entry
 
 
-def rebuild(directory, *, entrypoint=None):
+def rebuild(directory, *, entrypoint=None, results=None):
     """Rebuild the fixed map products and clear all saved plots after closing the GeoPackages."""
+    if results is not None and type(results) is not bool:
+        raise TypeError("results must be a boolean")
     root = Path(directory).absolute()
     with locked(root):
         recover(root)
@@ -194,7 +231,13 @@ def rebuild(directory, *, entrypoint=None):
         with TemporaryDirectory(dir=root.parent, prefix=".dhydro-gis-") as work:
             stage = Path(work)
             new = _build(entry, stage, root, old["options"]["crs"], model_root(entry, explicit_output=True),
-                         results=old["options"]["results"])
+                         results=old["options"]["results"] if results is None else results)
+            if results and not any(layer["product"].startswith("results/") and layer["geometry"]
+                                   and layer["geometry"] != "None" for layer in new["layers"]):
+                return {"status": "no_result_maps", "diagnostics": [
+                    diagnostic("no_result_maps", "No supported spatial result maps were produced."),
+                    *new["diagnostics"],
+                ]}
             old_paths = [*_paths(old), "manifest.json", "plots"]
             new_paths = [*_paths(new), "manifest.json"]
             # Never replace a model input with an export product.

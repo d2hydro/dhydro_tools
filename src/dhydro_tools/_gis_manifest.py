@@ -131,6 +131,19 @@ def describe(manifest, root, relative, component, group):
             if "source_index" in fields:
                 layer["index_fields"] = ["source_index"]
         kind = name.partition("_")[0]
+        if group == "Model":
+            selectors = {
+                "observation_points": {"station": "name"},
+                "computational_nodes": {"node_id": "node_id"},
+                "mesh2d_faces": {"face_id": "element_id"},
+            }
+            selector = selectors.get(name)
+            if name.startswith("structures_"):
+                selector = {"structure": "id", "structure_type": "type"}
+            if selector and set(selector.values()) <= set(fields):
+                layer["plot_selector"] = {"component": component, "id_fields": selector}
+                if "node_id" in selector or "face_id" in selector:
+                    layer["plot_selector"]["native_id_only"] = True
         if kind in ("map", "fou", "his"):
             source = next(c["results"][kind] for c in manifest["components"] if c["id"] == component)
             layer.update(source=source, source_sha256=manifest["sources"][source]["sha256"])
