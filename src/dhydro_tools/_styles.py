@@ -1,13 +1,59 @@
 import sqlite3
 from contextlib import closing
+from copy import deepcopy
 from importlib.resources import files
+from itertools import pairwise
+from xml.etree import ElementTree as ET
+
+import numpy as np
+
+# QGIS Spectral sampled from low (blue) to high (red).
+_SPECTRAL = (
+    "43,131,186", "100,171,176", "157,211,166", "199,232,173", "236,247,185",
+    "255,237,170", "254,201,128", "249,157,89", "232,91,59", "215,25,28",
+)
 
 
-def write_styles(path, layer_styles):
+def _bed_level_qml(qml, bed_levels):
+    root = ET.fromstring(qml)
+    template = root.find("./renderer-v2/symbols/symbol[@name='bed_level']")
+    if template is None:  # A user-supplied style is already complete.
+        return qml
+    symbols = root.find("./renderer-v2/symbols")
+    rules = root.find("./renderer-v2/rules")
+    symbols.remove(template)
+    values = np.asarray(bed_levels, dtype=float)
+    valid = values[np.isfinite(values)]
+    if not valid.size:
+        return ET.tostring(root, encoding="unicode")
+
+    breaks = np.quantile(valid, np.arange(11) / 10)
+    # Keep the first upper bound even when a quantile coincides with the minimum.
+    upper_bounds = np.unique(breaks[1:])
+    if len(upper_bounds) == 1 and breaks[0] < upper_bounds[0]:
+        upper_bounds = np.array([breaks[0], upper_bounds[0]])
+    colors = np.linspace(0, len(_SPECTRAL) - 1, len(upper_bounds)).round().astype(int)
+    for i, (low, high) in enumerate(pairwise([breaks[0], *upper_bounds])):
+        lower_op = ">=" if i == 0 else ">"
+        expression = f'"bed_level" {lower_op} {float(low)!r} AND "bed_level" <= {float(high)!r}'
+        label = f"{low:.6g} – {high:.6g}" if low != high else f"{low:.6g}"
+        rules.insert(i, ET.Element("rule", symbol=str(i), filter=expression, label=label))
+        symbol = deepcopy(template)
+        symbol.set("name", str(i))
+        if len(upper_bounds) > 1:
+            symbol.find(".//Option[@name='color']").set("value", f"{_SPECTRAL[colors[i]]},255")
+        symbols.append(symbol)
+    return ET.tostring(root, encoding="unicode")
+
+
+def write_styles(path, layer_styles, bed_levels=None):
     """Embed the bundled QML for each layer as its default GeoPackage style."""
     qml_by_layer = {}
     for layer, fallback in layer_styles.items():
-        qml_by_layer[layer] = bundled_qml(f"{layer}.qml", fallback)
+        qml = bundled_qml(f"{layer}.qml", fallback)
+        if layer == "mesh2d_faces":
+            qml = _bed_level_qml(qml, bed_levels)
+        qml_by_layer[layer] = qml
     write_qml_styles(path, qml_by_layer, description="D-HYDRO model inspection")
 
 

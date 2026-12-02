@@ -1,6 +1,9 @@
 <!DOCTYPE qgis PUBLIC 'http://mrcc.com/qgis.dtd' 'SYSTEM'>
 <qgis styleCategories="Symbology">
-  <renderer-v2 type="singleSymbol">
+  <renderer-v2 type="RuleRenderer">
+    <rules>
+      <rule symbol="0" filter="@map_scale &lt;= 1000" label="1D–2D links" />
+    </rules>
     <symbols>
       <symbol name="0" type="line" alpha="0.65">
         <layer class="SimpleLine" enabled="1">

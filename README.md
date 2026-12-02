@@ -200,12 +200,15 @@ Open the GeoPackage in QGIS to use the embedded styles. It contains the availabl
 Structures without a location still appear in the attribute table. In Python,
 access a present type with `model.structures["weir"]`.
 
-`mesh2d_faces` shows the 2D cell boundaries. The `bed_level` and
-`bed_level_units` columns retain the stored cell bed elevation and its unit.
-Cells without a stored elevation have an empty `bed_level`, including models
-with elevations at the corners only. The `links_1d2d` layer uses light grey,
-translucent dotted lines with arrowheads at both ends to mark the connection
-between a 1D node and a 2D cell. The arrowheads stay fixed as flow changes.
+`mesh2d_faces` colors cells by their stored `bed_level`, from blue (lowest)
+to red (highest) on the Spectral ramp. Each export uses ten quantile classes
+between the model minimum and maximum. Tied class boundaries are merged.
+`bed_level_units` gives the elevation unit. Cells without a stored cell
+elevation, including grids with only corner elevations, have no fill.
+
+At 1:1000 and closer, QGIS also draws cell outlines and `links_1d2d`.
+The links are translucent, light grey dotted lines with an arrowhead at each
+end. The arrows mark the connection and stay fixed as flow changes.
 
 Use `--crs` or `crs=` if the source lacks a CRS. The examples use
 `EPSG:28992`. To change the default style for a model layer, save its QGIS

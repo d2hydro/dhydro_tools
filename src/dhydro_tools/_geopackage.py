@@ -63,7 +63,9 @@ def write_geopackage(
                 frame, temporary, layer=name, driver="GPKG", geometry_type=geometry_type,
                 promote_to_multi=geometry_type == "MultiLineString",
             )
-        write_styles(temporary, {name: fallback for name, (_, _, fallback) in layers.items()})
+        layer_styles = {name: fallback for name, (_, _, fallback) in layers.items()}
+        bed_levels = mesh2d_faces["bed_level"] if "mesh2d_faces" in layers else None
+        write_styles(temporary, layer_styles, bed_levels)
 
 
 def _encode_structures(rows, crs):

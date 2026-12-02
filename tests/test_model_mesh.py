@@ -14,6 +14,7 @@ from shapely.geometry import Point
 from test_export import write_mesh2d, write_network
 
 from dhydro_tools import Model, export_fm_model
+from dhydro_tools._styles import _bed_level_qml, bundled_qml
 
 
 class ModelMeshTest(unittest.TestCase):
@@ -166,11 +167,28 @@ class ModelMeshTest(unittest.TestCase):
     def assert_styles(self):
         with closing(sqlite3.connect(self.output)) as db:
             saved = dict(db.execute("SELECT f_table_name, styleQML FROM layer_styles WHERE useAsDefault = 1"))
-        cell = ET.fromstring(saved["mesh2d_faces"]).find("./renderer-v2/symbols/symbol/layer")
+        cells = ET.fromstring(saved["mesh2d_faces"]).find("renderer-v2")
+        rules = cells.findall("./rules/rule")
+        self.assertEqual(len(rules), 11)
+        self.assertEqual(rules[0].get("filter"), '"bed_level" >= -1.25 AND "bed_level" <= -1.125')
+        self.assertTrue(rules[-2].get("filter").endswith('"bed_level" <= 0.0'))
+        self.assertEqual(rules[-1].get("filter"), "@map_scale <= 1000")
+        cell = cells.find("./symbols/symbol[@name='outline']/layer")
         self.assertEqual(cell.get("class"), "SimpleFill")
         self.assertEqual(cell.find("./Option/Option[@name='style']").get("value"), "no")
         self.assertEqual(cell.find("./Option/Option[@name='outline_width']").get("value"), "0.15")
-        symbol = ET.fromstring(saved["links_1d2d"]).find("./renderer-v2/symbols/symbol")
+        colors = []
+        for rule in rules[:-1]:
+            fill = cells.find(f"./symbols/symbol[@name='{rule.get('symbol')}']/layer/Option")
+            self.assertEqual(fill.find("Option[@name='style']").get("value"), "solid")
+            self.assertEqual(fill.find("Option[@name='outline_style']").get("value"), "no")
+            colors.append(fill.find("Option[@name='color']").get("value"))
+        self.assertEqual(len(set(colors)), 10)
+        self.assertEqual((colors[0], colors[-1]), ("43,131,186,255", "215,25,28,255"))
+        renderer = ET.fromstring(saved["links_1d2d"]).find("renderer-v2")
+        link_rule, = renderer.findall("./rules/rule")
+        self.assertEqual(link_rule.get("filter"), rules[-1].get("filter"))
+        symbol = renderer.find(f"./symbols/symbol[@name='{link_rule.get('symbol')}']")
         self.assertEqual(symbol.get("alpha"), "0.65")
         line, first, last = symbol.findall("layer")
         self.assertEqual(line.get("class"), "SimpleLine")
@@ -183,3 +201,19 @@ class ModelMeshTest(unittest.TestCase):
             marker = layer.find("./symbol/layer")
             self.assertEqual(marker.find("./Option/Option[@name='angle']").get("value"), angle)
             self.assertEqual(marker.find("./Option/Option[@name='name']").get("value"), "arrowhead")
+
+    def test_bed_level_classes_follow_quantiles_and_handle_missing_and_tied_values(self):
+        template = bundled_qml("mesh2d_faces.qml")
+        for values, expected_labels in [
+            ([np.nan, np.inf, -np.inf], []),
+            ([3, 3, np.nan], ["3"]),
+            ([0] * 100 + [5], ["0", "0 – 5"]),
+            ([-2] + [4] * 100, ["-2", "-2 – 4"]),
+            ([x ** 2 for x in range(11)] + [np.nan],
+             [f"{i ** 2} – {(i + 1) ** 2}" for i in range(10)]),
+        ]:
+            with self.subTest(expected_labels=expected_labels):
+                qml = ET.fromstring(_bed_level_qml(template, values))
+                rules = qml.findall("./renderer-v2/rules/rule")
+                self.assertEqual([rule.get("label") for rule in rules[:-1]], expected_labels)
+                self.assertEqual(rules[-1].get("filter"), "@map_scale <= 1000")
