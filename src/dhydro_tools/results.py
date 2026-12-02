@@ -338,7 +338,7 @@ class MaximumVelocity:
         )
 
 
-def _write_velocity(path, results, missing, classification):
+def _write_velocity(path, results, missing, classification, *, link_faces=None):
     legend = classification if classification is not None else Classification()
     summary = _summary(results, missing, legend)
     with geopackage_writer(path) as temporary:
@@ -351,9 +351,13 @@ def _write_velocity(path, results, missing, classification):
                     for layer, result in peaks._meshes.items():
                         _, geometry_type = _MESH_LAYERS[result.mesh.location]
                         geometry = MeshGeometry(header, result.mesh, result.source, run._crs)
+                        model_indices = (link_faces(layer, geometry)
+                                         if link_faces is not None and result.mesh.location == "face" else None)
                         for start in range(0, result.mesh.size, _GEOMETRY_BATCH_SIZE):
                             section = slice(start, min(start + _GEOMETRY_BATCH_SIZE, result.mesh.size))
                             frame = _frame(result, geometry, section, legend)
+                            if model_indices is not None:
+                                frame["model_face_index"] = model_indices[section]
                             write_dataframe(frame, temporary, layer=layer, driver="GPKG",
                                             geometry_type=geometry_type, append=start > 0)
                         styles[layer] = legend._qml(_STYLES[geometry_type])

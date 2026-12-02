@@ -1,5 +1,7 @@
 # Validate the source set and the generator revision
 
-Validation rediscovers relevant inputs and available result sources from the entrypoint, follows indirect references and compares the resulting relationships and SHA-256 digests with the manifest. This detects a new result as well as a changed forcing file shared by several objects. Explicit validation reads the full contents, including large NetCDF files. Opening an exported map needs no source scan.
+Validation rediscovers dependencies from the entrypoint, follows indirect references and compares their relationships and SHA-256 digests with the manifest. The default export inventories simulation outputs by path and availability. They become dependencies of the maps when result export is enabled. Both validation and rebuild follow the recorded option. A file used as model input always remains a dependency, including a NetCDF shared with another component.
+
+On-demand figures record the checksum of the result source actually used. Result-inclusive exports bind figures to the recorded result revision. A schematisation-only export can generate a figure from a later run. A position-based selection always carries the source revision in which that position was identified.
 
 The manifest records the exporter version and full Git commit. A change to either makes the export stale. Release artifacts carry their build revision. An editable installation can export local work with the checkout revision and a dirty flag. Validation reports uncertainty for local changes and unresolved dependencies. Consumers can distinguish a proven difference from incomplete verification.

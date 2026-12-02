@@ -63,19 +63,21 @@ in [conda](conda) and resolves the remaining runtime dependencies from conda-for
 
 ## Export a GIS directory
 
-Run either command for a new export. Supply `--crs EPSG:28992` if that is the
-source CRS and the network omits it.
+Export the model schematisation from an MDU or DIMR configuration. Add
+`--results` to include available simulation result maps. Supply
+`--crs EPSG:28992` if that is the source CRS and the network omits it.
 
 ```sh
 dhydro-gis export fm/DFM.mdu
 dhydro-gis export dimr_config.xml
+dhydro-gis export dimr_config.xml gis-with-results --results
 ```
 
 | Entrypoint | Export scope | Default destination |
 | --- | --- | --- |
-| `dimr_config.xml` | Declared components, exchanges and supported FM maps | `gis/` beside the XML |
-| `fm/DFM.mdu` declared in a DIMR configuration above it | This FM model and its available results | `gis/` beside that configuration |
-| Standalone `fm/DFM.mdu` | This FM model and its available results | `fm/gis/` |
+| `dimr_config.xml` | Declared components, exchanges and supported FM schematisations | `gis/` beside the XML |
+| `fm/DFM.mdu` declared in a DIMR configuration above it | This FM model | `gis/` beside that configuration |
+| Standalone `fm/DFM.mdu` | This FM model | `fm/gis/` |
 
 The exporter checks FM input paths in readable DIMR configurations in the MDU directory
 and its parents. Several configurations in one directory can identify the same
@@ -84,10 +86,11 @@ for example `dhydro-gis export fm/DFM.mdu inspection/fm`. An explicit destinatio
 always wins. Each directory holds one export. To keep both scopes, give them
 different destinations.
 
-Open the styled GeoPackages in `model/` and available FM speed maxima in
-`results/`. Models can be exported before their first run. A DIMR export lists
-components and exchanges in `model/dimr.gpkg`. Keep the original NetCDF files
-for new plots.
+Open the styled GeoPackages in `model/`. A DIMR export lists components and
+exchanges in `model/dimr.gpkg`. The default export records the paths and
+availability of MAP, FOUR and HIS files from filesystem metadata alone. It
+works before the first run. With `--results`, the exporter also reads and
+hashes the result files and writes available FM speed maxima in `results/`.
 
 `manifest.json` identifies the exporter version and Git commit, source hashes,
 components, product paths, layer groups, fields and object references. Product
@@ -96,6 +99,21 @@ are relative to the manifest where possible. If several model roots match an
 MDU exported to an explicit destination, `model_root` is null. `export_scope`
 is `fm` or `dimr`. Source paths are relative to the entrypoint directory where possible.
 
+### Interpret result diagnostics
+
+`no_velocity_product` names the source, component and requested layer and
+explains which velocity field is missing or unsupported. A MAP file can contain
+water levels while a FOUR file supplies stored speed maxima for the same run.
+
+In 2D result layers, `source_index` identifies the result face.
+`model_face_index` identifies its verified counterpart in `mesh2d_faces`.
+The exporter checks native and global cell IDs. Where needed, it compares
+complete polygons in the same CRS, allowing different cell and vertex order.
+The polygon match requires exact XY coordinates and uniqueness on both grids.
+Conflicting evidence or an ambiguous match leaves `model_face_index` empty.
+The layer's `face_matching` report in `manifest.json` counts missing,
+unmatched and non-unique IDs and records how many links each method established.
+
 ### Validate or rebuild the maps
 
 ```sh
@@ -103,8 +121,11 @@ dhydro-gis validate gis --json
 dhydro-gis rebuild gis
 ```
 
-Validation checks the products and reads all source files, including large
-NetCDFs, to calculate SHA-256. The JSON report lists the causes. Exit codes
+Validation and rebuild use `options.results` from the manifest. Older exports
+without this option keep their original result-inclusive behaviour. Validation
+hashes model inputs in both modes. With `--results` it also hashes simulation
+outputs. New, changed or removed outputs leave a schematisation-only export
+current. The JSON report lists the causes. Exit codes
 are 0 for current, 1 for stale, 2 for invalid and 3 for unverified. Local
 uncommitted generator changes give an unverified result. Use `--entrypoint PATH`
 to locate a moved source model with the same entrypoint path within the model.
@@ -133,12 +154,20 @@ Select multiple objects by adding entries to the array. Each available series
 produces one PNG in `plots/`. The report identifies failed selections. For a
 row-index selection, copy the component, layer name and source digest from the
 result layer's `plot_selector` and fill the listed fields from the selected row.
-A changed result file requires a rebuild before plotting.
+
+Plots work in both export modes. For a schematisation-only export, an object
+ID uses the current HIS or MAP file, including one created after export. A row
+index always requires the SHA-256 of the file from which the index was taken.
+Plotting verifies the selected source before and after rendering and records
+its SHA-256 with the PNG in the manifest. If earlier plots used a different
+revision, the plot report says so. For an export made with `--results`, the
+source must still match the exported result maps. Rebuild after a new run.
 
 ```python
 from dhydro_tools import gis
 
 manifest = gis.export("DFM.mdu")
+with_results = gis.export("DFM.mdu", "gis-with-results", results=True)
 report = gis.validate("gis")
 plots = gis.plot("gis", [{"component": "DFM", "station": "OBS_001"}])
 ```

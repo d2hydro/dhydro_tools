@@ -155,7 +155,9 @@ def velocity_source(dataset, mesh):
             var.name.lower().startswith(mesh.topology.lower() + "_") and var.ndim >= 2
             and suffix in (*_FM_QUANTITIES, "u0", "unorm", "q1")
         ):
-            related.append(var.name)
+            quantity = getattr(var, "standard_name", "") or getattr(var, "long_name", "")
+            details = ", ".join(filter(None, (quantity, getattr(var, "units", ""))))
+            related.append(f"{var.name} ({details})" if details else var.name)
         if kind not in wanted:
             continue
         binding = _velocity_binding(dataset, var, mesh)

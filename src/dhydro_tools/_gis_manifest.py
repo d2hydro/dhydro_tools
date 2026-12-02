@@ -46,14 +46,27 @@ def read(directory):
     if not (isinstance(generator.get("version"), str) and type(generator.get("dirty")) is bool
             and re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", str(generator.get("commit")))):
         raise ValueError("Invalid generator identity in GIS manifest")
+    # Older v1 exports always included available simulation results.
+    results = document["options"].setdefault("results", True)
+    if type(results) is not bool:
+        raise ValueError("Invalid GIS export option: results")
+    result_paths = {path for component in document["components"] for path in component.get("results", {}).values()}
     for source, record in document["sources"].items():
         if not isinstance(record, dict) or record.get("state") not in ("available", "missing", "unavailable"):
             raise ValueError(f"Invalid source record: {source}")
-        if record["state"] == "available" and not re.fullmatch("[a-f0-9]{64}", str(record.get("sha256"))):
+        if type(record.get("inventory_only", False)) is not bool:
+            raise ValueError(f"Invalid inventory_only flag for source: {source}")
+        if record.get("inventory_only"):
+            if results or source not in result_paths or record["sha256"] is not None:
+                raise ValueError(f"Invalid inventory-only result: {source}")
+        elif record["state"] == "available" and not re.fullmatch("[a-f0-9]{64}", str(record.get("sha256"))):
             raise ValueError(f"Invalid SHA-256 for source: {source}")
     for reference in document["references"]:
         if reference["target"] not in document["sources"] or reference["owner"] not in document["sources"]:
             raise ValueError(f"Unknown source reference: {reference}")
+        target = document["sources"][reference["target"]]
+        if target.get("inventory_only") and reference["role"] not in ("map", "fou", "his"):
+            raise ValueError(f"Model input is marked inventory-only: {reference['target']}")
     seen = set()
     for product in document["products"]:
         path = product_path(directory, product["path"])
@@ -66,6 +79,8 @@ def read(directory):
         elif product["kind"] == "plot":
             if path.parent != directory / "plots" or product["source"] not in document["sources"]:
                 raise ValueError(f"Invalid plot path: {path}")
+            if not re.fullmatch("[a-f0-9]{64}", str(product.get("source_sha256"))):
+                raise ValueError(f"Invalid result checksum for plot: {path}")
         else:
             raise ValueError(f"Invalid product kind: {product['kind']}")
     return document
@@ -140,8 +155,6 @@ def _relation_fields(layer, layers):
     if "element_id" in layer["fields"]:
         if name.endswith("_1d_nodes"):
             return ["element_id"], ["node_id"], [m for m in layers if m["name"] == "computational_nodes"]
-        if name.endswith("_2d_faces"):
-            return ["element_id"], ["element_id"], [m for m in layers if m["name"] == "mesh2d_faces"]
     return None
 
 
@@ -156,10 +169,59 @@ def _key_rows(root, layer, fields):
                 yield tuple(row)
 
 
-def describe_relations(manifest, root, component):
-    """Describe joins only to unique native model IDs within this component."""
+def _describe_faces(manifest, layer, target, report):
+    layer["face_matching"] = report
+    counts = report["matched_by"]
+    matched = sum(counts.values())
+    context = dict(component=layer["component"], layer=layer["name"], source=layer["source"])
+    if target:
+        context.update(model_source=target["source"], model_layer=target["name"])
+    layer["relations"] = []
+    if matched:
+        key = next((field for field in ("element_id", "global_id") if counts[field] == report["result_faces"]), None)
+        layer["relations"].append(dict(layer=target["id"], from_fields=[key or "model_face_index"],
+                                       to_fields=[key or "source_index"], match="unique_within_component"))
+    if counts["polygon"] or counts["global_id"]:
+        methods = ", ".join(f"{n} by {k}" for k, n in counts.items() if n)
+        message = f"Matched {matched} model cells ({methods})."
+        absent = [key for key in ("element_id", "global_id")
+                  if report["keys"][key]["model_missing"] == report["model_faces"]
+                  and report["keys"][key]["result_missing"] == report["result_faces"]]
+        if absent:
+            message += f" Missing on both meshes: {', '.join(absent)}."
+        manifest["diagnostics"].append(diagnostic("face_relation", message,
+                                                  category="info", **context))
+    if report["unresolved"]:
+        reasons = []
+        if not target:
+            reasons.append("no model face layer")
+        for field in ("element_id", "global_id"):
+            stats = report["keys"][field]
+            reasons.append(f"{field}: missing on model/result {stats['model_missing']}/{stats['result_missing']}, "
+                           f"non-unique on model/result {stats['model_non_unique']}/{stats['result_non_unique']}, "
+                           f"result IDs absent from model {stats['result_without_counterpart']}")
+        if not report["same_crs"]:
+            reasons.append("polygon comparison requires a common CRS")
+        elif "polygon" in report["keys"]:
+            stats = report["keys"]["polygon"]
+            reasons.append(f"polygons: {stats['result_without_counterpart']} without exact counterpart, "
+                           f"non-unique on model/result {stats['model_non_unique']}/{stats['result_non_unique']}")
+        if report["conflicting"]:
+            reasons.append(f"{report['conflicting']} conflicting assignments")
+        manifest["diagnostics"].append(diagnostic(
+            "unresolved_object", f"{report['unresolved']} result faces left unlinked. " + ". ".join(reasons),
+            category="source_conflict" if report["conflicting"] else "source_limitation", **context,
+        ))
+
+
+def describe_relations(manifest, root, component, face_reports):
+    """Describe proven result-to-model relationships within one component."""
     layers = [layer for layer in manifest["layers"] if layer["component"] == component]
     for layer in layers:
+        if layer["name"] in face_reports:
+            target = next((item for item in layers if item["name"] == "mesh2d_faces"), None)
+            _describe_faces(manifest, layer, target, face_reports[layer["name"]])
+            continue
         relation = _relation_fields(layer, layers)
         if relation is None:
             continue
@@ -170,18 +232,25 @@ def describe_relations(manifest, root, component):
                 if all(value is not None for value in key):
                     matches[key] = None if key in matches else target["id"]
         targets = set()
-        unresolved = 0
+        missing = unmatched = ambiguous = 0
         for key in _key_rows(root, layer, source_keys):
-            if matches.get(key):
-                targets.add(matches[key])
+            if any(value is None or value == "" for value in key):
+                missing += 1
+            elif key not in matches:
+                unmatched += 1
+            elif matches[key] is None:
+                ambiguous += 1
             else:
-                unresolved += 1
+                targets.add(matches[key])
         layer["relations"] = [dict(layer=t, from_fields=source_keys, to_fields=target_keys,
                                    match="unique_within_component", casefold_fields=["type"] if len(target_keys) == 2 else [])
                               for t in sorted(targets)]
-        if unresolved:
-            manifest["diagnostics"].append(diagnostic("unresolved_object", f"{unresolved} unmatched or ambiguous IDs",
-                                                      layer=layer["id"], component=component))
+        if missing or unmatched or ambiguous:
+            manifest["diagnostics"].append(diagnostic(
+                "unresolved_object", f"{missing} missing result keys, {unmatched} without a model counterpart, "
+                f"{ambiguous} matching non-unique model keys.", source=layer["source"], layer=layer["name"],
+                component=component, category="source_limitation",
+            ))
 
 
 def product_errors(root, manifest):

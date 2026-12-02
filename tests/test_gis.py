@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import os
@@ -39,7 +40,7 @@ class GISExportTest(unittest.TestCase):
         self.addCleanup(mock.stop)
 
     def test_unrun_model_and_new_result(self):
-        doc = gis.export(self.mdu, self.out)
+        doc = gis.export(self.mdu, self.out, results=True)
         self.assertEqual(doc["products"][0]["path"], "model/fm-river.gpkg")
         self.assertEqual(doc["schema_version"], 1)
         self.assertIn("no_results", [i["code"] for i in doc["diagnostics"]])
@@ -61,6 +62,94 @@ class GISExportTest(unittest.TestCase):
         )
         config.write_text(f'<dimrConfig xmlns="http://schemas.deltares.nl/dimr">{declarations}</dimrConfig>')
         return config
+
+    def test_schematisation_only_inventories_results_without_reading_them(self):
+        config = self.dimr(self.root / "dimr_config.xml", ("fm", self.mdu.name))
+        outputs = [self.his.with_name(f"River_{kind}.nc") for kind in ("map", "fou", "his")]
+        for path in outputs[:2]:
+            path.write_bytes(b"unfinished output")
+        real_digest = gis.digest
+
+        def guarded_digest(path, progress=None):
+            self.assertNotIn(path, outputs, f"Unexpected result hash: {path}")
+            return real_digest(path, progress)
+
+        with patch("dhydro_tools._gis_sources.digest", side_effect=guarded_digest), \
+                patch.object(gis.Results, "read", side_effect=AssertionError("Opened a simulation result")), \
+                patch.object(gis, "Dataset", side_effect=AssertionError("Opened a result header")):
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(main(["export", str(config), str(self.out), "--json"]), 0)
+            doc = json.loads(output.getvalue())
+            self.assertIs(doc["options"]["results"], False)
+            self.assertEqual({p["path"] for p in doc["products"]}, {"model/dimr.gpkg", "model/fm-fm0.gpkg"})
+            self.assertFalse((self.out / "results").exists())
+            sources = doc["components"][0]["results"]
+            for kind, state in (("his", "missing"), ("map", "available"), ("fou", "available")):
+                record = doc["sources"][sources[kind]]
+                self.assertEqual((record["state"], record["sha256"], record["inventory_only"]), (state, None, True))
+            outputs[0].write_bytes(b"new result contents")
+            outputs[1].unlink()
+            self.his.touch()
+            self.assertEqual(gis.validate(self.out), {"status": "current", "diagnostics": []})
+            rebuilt = gis.rebuild(self.out)
+            self.assertIs(rebuilt["options"]["results"], False)
+            self.assertEqual(rebuilt["sources"][sources["his"]]["state"], "available")
+            self.assertEqual(rebuilt["sources"][sources["fou"]]["state"], "missing")
+            self.assertFalse((self.out / "results").exists())
+            self.mdu.write_text(self.mdu.read_text() + "\n# model change\n")
+            self.assertEqual(gis.validate(self.out)["status"], "stale")
+
+    def test_optional_result_also_used_as_model_input_is_a_dependency(self):
+        other = self.root / "other"
+        other.mkdir()
+        network = other / "network.nc"
+        write_network(network)
+        (other / "B.mdu").write_text("[Geometry]\nnetFile=network.nc\n")
+        self.mdu.write_text(self.mdu.read_text() + "MapFile=../../other/network.nc\n")
+        config = self.dimr(self.root / "dimr_config.xml", ("fm", self.mdu.name), ("other", "B.mdu"))
+        doc = gis.export(config, self.out)
+        key = doc["components"][0]["results"]["map"]
+        self.assertEqual(key, "other/network.nc")
+        self.assertEqual(doc["sources"][key]["sha256"], hashlib.sha256(network.read_bytes()).hexdigest())
+        with Dataset(network, "a") as net:
+            net.comment = "changed"
+        self.assertEqual(gis.validate(self.out)["status"], "stale")
+
+    def test_plot_validates_only_selected_live_result_and_records_revision(self):
+        gis.export(self.mdu, self.out)
+        _hydraulic_history(self.his)
+        by_id = {"component": "River", "station": "OBS_001"}
+        by_index = {"component": "River", "layer": "his_maximum_velocity_observation_points", "source_index": 0}
+        checksum = hashlib.sha256(self.his.read_bytes()).hexdigest()
+        source_hashes = []
+        real_digest = gis.digest
+
+        def observe(path):
+            source_hashes.append(path)
+            return real_digest(path)
+
+        with patch.object(gis, "digest", side_effect=observe):
+            report = gis.plot(self.out, [by_id, {**by_index, "source_sha256": checksum}])
+        self.assertEqual(report["status"], "complete")
+        self.assertEqual({p["source_sha256"] for p in report["products"]}, {checksum})
+        self.assertEqual([p for p in source_hashes if p.suffix == ".nc"], [self.his, self.his])
+        with Dataset(self.his, "a") as dataset:
+            dataset["waterlevel"][0, 0] = 17
+        with patch("dhydro_tools.gis.export_fm_plot") as renderer:
+            refused = gis.plot(self.out, [by_index, {**by_index, "source_sha256": checksum},
+                                          {**by_id, "source_sha256": checksum}])
+            renderer.assert_not_called()
+        self.assertEqual(len(refused["diagnostics"]), 3)
+        new = gis.plot(self.out, [by_id])
+        self.assertEqual(new["status"], "complete")
+        self.assertIn("plot_source_changed", [d["code"] for d in new["diagnostics"]])
+        self.assertEqual(new["products"][0]["source_sha256"], hashlib.sha256(self.his.read_bytes()).hexdigest())
+        with patch("dhydro_tools._gis_sources.digest", wraps=real_digest) as hashed:
+            self.assertEqual(gis.validate(self.out)["status"], "current")
+            self.assertNotIn(self.his, [call.args[0] for call in hashed.call_args_list])
+        self.his.unlink()
+        self.assertEqual(gis.plot(self.out, [by_id])["status"], "partial")
+        self.assertEqual(gis.validate(self.out)["status"], "current")
 
     def test_model_root_uses_declared_fm_path_not_directory_or_xml_filename(self):
         self.dimr(self.root / "wrong.xml", ("other", self.mdu.name))
@@ -143,7 +232,8 @@ class GISExportTest(unittest.TestCase):
         self.assertEqual((self.out / doc["model_root"]).resolve(), moved)
 
         legacy = self.mdu.parent / "gis"
-        old = gis.export(self.mdu, legacy)
+        old = gis.export(self.mdu, legacy, results=True)
+        del old["options"]["results"]
         for key in ("export_scope", "model_root"):
             del old[key]
         (legacy / "manifest.json").write_text(json.dumps(old))
@@ -153,6 +243,7 @@ class GISExportTest(unittest.TestCase):
         updated = gis.rebuild(legacy)
         self.assertEqual((legacy / updated["model_root"]).resolve(), self.root)
         self.assertEqual(updated["export_scope"], "fm")
+        self.assertIs(updated["options"]["results"], True)
         self.assertFalse((self.root / "gis").exists())
 
     def test_dimr_roles_references_and_sha(self):
@@ -215,7 +306,7 @@ class GISExportTest(unittest.TestCase):
             water = data.createVariable("waterlevel", "d", ("time", "stations"))
             water.units = "m"
             water[:] = [[1], [2]]
-        doc = gis.export(self.mdu, self.out, crs="EPSG:28992")
+        doc = gis.export(self.mdu, self.out, crs="EPSG:28992", results=True)
         self.assertIn("mesh2d_faces", [layer["name"] for layer in doc["layers"]])
         self.assertEqual(len(doc["products"]), 1)
         self.assertIn("waterlevel", doc["components"][0]["time_series"]["his"]["variables"])
@@ -243,16 +334,16 @@ class GISExportTest(unittest.TestCase):
         ext = self.mdu.with_name("bnd.ext")
         ext.write_text("[boundary]\nfutureSetting=new.nc\n")
         self.mdu.write_text(self.mdu.read_text() + "[External Forcing]\nextForceFileNew=bnd.ext\n")
-        doc = gis.export(self.mdu, self.out)
+        doc = gis.export(self.mdu, self.out, results=True)
         self.assertIn("unknown_reference", [d["code"] for d in doc["diagnostics"]])
         self.assertEqual(gis.validate(self.out)["status"], "unverified")
-        original = gis.export_fm_model
-        def mutate(*args, **kwargs):
-            output = original(*args, **kwargs)
+        original = gis.Model.to_geopackage
+        def mutate(model, output_path):
+            output = original(model, output_path)
             _hydraulic_history(self.his)
             return output
         manifest = (self.out / "manifest.json").read_bytes()
-        with patch.object(gis, "export_fm_model", mutate), self.assertRaisesRegex(ValueError, "changed"):
+        with patch.object(gis.Model, "to_geopackage", mutate), self.assertRaisesRegex(ValueError, "changed"):
             gis.rebuild(self.out)
         self.assertEqual(manifest, (self.out / "manifest.json").read_bytes())
 
@@ -264,7 +355,7 @@ class GISExportTest(unittest.TestCase):
             data["Floodplain_face_id"][0] = "c"
             data["Floodplain_face_id"][1] = "a"
             data["Floodplain_face_id"][2] = "b"
-        doc = gis.export(self.mdu, self.out)
+        doc = gis.export(self.mdu, self.out, results=True)
         layer = next(item for item in doc["layers"] if item["name"] == "map_maximum_velocity_2d_faces")
         self.assertEqual(layer["relations"][0]["from_fields"], ["element_id"])
         self.assertEqual(layer["relations"][0]["to_fields"], ["element_id"])
@@ -292,7 +383,7 @@ class GISExportTest(unittest.TestCase):
 
     def test_plot_checks_hash_for_ids_and_indices_and_rebuild_discards_plots(self):
         _hydraulic_history(self.his)
-        doc = gis.export(self.mdu, self.out)
+        doc = gis.export(self.mdu, self.out, results=True)
         source = doc["components"][0]["results"]["his"]
         by_id = {"component": "River", "station": "OBS_001"}
         by_index = {"component": "River", "layer": "his_maximum_velocity_observation_points",

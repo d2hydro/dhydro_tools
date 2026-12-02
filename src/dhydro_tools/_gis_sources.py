@@ -3,6 +3,7 @@
 import hashlib
 import os
 import re
+import stat
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -227,8 +228,9 @@ def _references(path):
 
 
 class Inventory:
-    def __init__(self, entry, progress=None):
+    def __init__(self, entry, *, results, progress=None):
         self.entry = Path(entry).resolve()
+        self.results = results
         self.progress = progress
         self.sources = {}
         self.references = []
@@ -241,12 +243,26 @@ class Inventory:
         for component in self.components:
             self._component(component)
 
-    def add(self, path, *, optional=False):
+    def add(self, path, *, optional=False, inventory_only=False):
         declared = path
         path = path.resolve()
-        self.bindings[declared] = path
         key = locator(path, self.entry.parent)
-        if key in self.sources:
+        if inventory_only:
+            if key not in self.sources:
+                try:
+                    info = path.stat()
+                    state = "available" if stat.S_ISREG(info.st_mode) else "unavailable"
+                    size = info.st_size
+                except FileNotFoundError:
+                    state, size = "missing", None
+                except OSError:
+                    state, size = "unavailable", None
+                self.sources[key] = dict(state=state, size=size, sha256=None, inventory_only=True)
+            return key
+        # A NetCDF used as model input (e.g. a restart) is always a dependency,
+        # even if another FM component also lists it as optional run output.
+        self.bindings[declared] = path
+        if key in self.sources and not self.sources[key].get("inventory_only"):
             return key
         source = self.sources[key] = {"state": "unavailable", "size": None, "sha256": None}
         try:
@@ -263,8 +279,8 @@ class Inventory:
             self.diagnostics.append(diagnostic("unreadable_source", error, source=key))
         return key
 
-    def track(self, owner, raw, path, role, component, optional=False):
-        target = self.add(path, optional=optional)
+    def track(self, owner, raw, path, role, component, optional=False, *, inventory_only=False):
+        target = self.add(path, optional=optional, inventory_only=inventory_only)
         self.references.append(dict(owner=locator(owner.resolve(), self.entry.parent), reference=raw,
                                     target=target, role=role, component=component))
         return target
@@ -331,7 +347,8 @@ class Inventory:
                     self.diagnostics.append(diagnostic("unknown_reference", raw, component=name))
                 else:
                     self.follow(target, field, name, base)
-            component["results"] = {k: self.track(path, locator(v, path.parent), v, k, name, optional=True)
+            component["results"] = {k: self.track(path, locator(v, path.parent), v, k, name,
+                                                  optional=True, inventory_only=not self.results)
                                     for k, v in result_files(path).items()}
         else:
             self.follow(path, kind, name, None)

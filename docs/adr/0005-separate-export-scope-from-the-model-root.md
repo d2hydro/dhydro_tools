@@ -1,6 +1,6 @@
 # Keep the export scope independent of the model root
 
-The entrypoint selects the export scope. An MDU exports its FM component and available results. A DIMR configuration exports the declared model and exchanges. Looking up an enclosing DIMR configuration for an MDU only determines where to put the GIS directory.
+The entrypoint selects the export scope. An MDU exports its FM component. A DIMR configuration exports the declared model and exchanges. Including simulation results is a separate export option for either scope. Looking up an enclosing DIMR configuration for an MDU only determines where to put the GIS directory.
 
 Use `gis` in the directory of a DIMR configuration that declares the exact MDU as an FM input. Multiple matching configurations in one directory identify one model root. With no match, use the MDU directory. With matches in different directories, report the matching paths and require an explicit destination. An explicit destination always takes precedence.
 
