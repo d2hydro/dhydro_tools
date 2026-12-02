@@ -25,6 +25,9 @@ plot = ["matplotlib>=3.8"]
 
 [project.scripts]
 dhydro-export = "dhydro_tools.__main__:main"
+export_fm_model = "dhydro_tools.__main__:main"
+export_fm_results = "dhydro_tools._results_cli:main"
+export_fm_plot = "dhydro_tools._plot_cli:main"
 
 [tool.setuptools.package-data]
 dhydro_tools = ["styles/*.qml"]

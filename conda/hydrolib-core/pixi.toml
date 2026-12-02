@@ -1,0 +1,8 @@
+[package]
+name = "hydrolib-core"
+
+[package.build]
+backend = { name = "pixi-build-rattler-build", version = "0.4.*" }
+
+[package.run-dependencies]
+meshkernel = { path = "../meshkernel" }

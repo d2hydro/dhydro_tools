@@ -1,0 +1,31 @@
+context:
+  version: 6.0.1
+  wheel: meshkernel-${{ version }}-py3-none-win_amd64.whl
+
+package:
+  name: meshkernel
+  version: ${{ version }}
+
+source:
+  url: https://files.pythonhosted.org/packages/05/ad/0d8bc0294be0dd25877c1acf5f3bf253c5e03c4c32f86abde6be5c0e453e/${{ wheel }}
+  sha256: 4c3650b9e976205d6bbc53b6152143858d9c907b329d5f9ceb3f0db0ff3c3145
+  file_name: ${{ wheel }}
+
+build:
+  skip: not win or not x86_64
+  script: uv pip install --offline --no-deps --python "%PYTHON%" ${{ wheel }}
+
+requirements:
+  build:
+    - uv
+  host:
+    # Match the development lockfile and the Windows builds of lxml 5.4.0.
+    - python 3.13.*
+  run:
+    - matplotlib-base >=3.6
+    - numpy >=1.22
+    - vc14_runtime
+
+about:
+  homepage: https://github.com/Deltares/MeshKernelPy
+  license: MIT

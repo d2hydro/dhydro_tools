@@ -1,0 +1,5 @@
+[package]
+name = "meshkernel"
+
+[package.build]
+backend = { name = "pixi-build-rattler-build", version = "0.4.*" }

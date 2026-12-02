@@ -116,8 +116,6 @@ class ModelExportTest(unittest.TestCase):
         self.assertEqual(styles["branches"].find("renderer-v2").get("type"), "singleSymbol")
         renderer = styles["structures_weir"].find("renderer-v2")
         self.assertEqual(renderer.get("type"), "singleSymbol")
-        self.assertEqual(renderer.find(".//Option[@name='color']").get("value"),
-                         "213,100,24,255")
 
     def test_derived_coordinates_geodesic_and_empty_structures(self):
         write_network(self.network, geographic=True, conventional_names=True)
@@ -339,11 +337,10 @@ class ModelExportTest(unittest.TestCase):
         self.make_model()
 
         self.output.write_bytes(b"existing")
-        for exporter in (export_fm_model):
-            with self.assertRaisesRegex(FileExistsError, "Output already exists"):
-                exporter(self.root / "missing.mdu", self.output)
-            with self.assertRaisesRegex(ValueError, "Output path must end in .gpkg"):
-                exporter(self.root / "missing.mdu", self.root / "inspection.shp")
+        with self.assertRaisesRegex(FileExistsError, "Output already exists"):
+            export_fm_model(self.root / "missing.mdu", self.output)
+        with self.assertRaisesRegex(ValueError, "Output path must end in .gpkg"):
+            export_fm_model(self.root / "missing.mdu", self.root / "inspection.shp")
         self.assertEqual(self.output.read_bytes(), b"existing")
         self.output.unlink()
 

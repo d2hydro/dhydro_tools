@@ -1,17 +1,71 @@
 # dhydro_tools
 
-Inspect D-HYDRO models and simulation results. Install [Pixi](https://pixi.prefix.dev/latest/installation/) and run `pixi install` from this repository.
+Inspect D-HYDRO models and simulation results.
 
 - [Export and inspect a model](#export-and-inspect-a-model)
 - [Export maximum velocities](#export-maximum-velocities)
 - [Plot time series](#plot-time-series)
+
+## Install for command-line use
+
+Install [Pixi](https://pixi.prefix.dev/latest/installation/) on 64-bit Windows.
+These steps were tested with Pixi 0.85.0. Open a terminal in the repository
+directory to install the commands.
+
+```sh
+pixi global install --path .
+```
+
+Pixi creates one `dhydro-tools` environment with Python and Matplotlib and
+exposes all three export commands and the existing `dhydro-export` command.
+Keep the local checkout at its installation path. Pixi uses its source files and
+QGIS styles directly. With Pixi's global bin directory on your user `PATH`
+(`%USERPROFILE%\.pixi\bin` by default), the commands work from any directory.
+Relative file paths resolve from the command's working directory. Callers such
+as QGIS subprocesses can also pass absolute file paths.
+
+For a new local installation that copies the code and styles into the
+environment, set `$env:BUILD_EDITABLE_PYTHON = 'false'` in PowerShell before
+running the install command. Use the same setting when updating this installation.
+
+Refresh the global environment after updating the checkout.
+
+```sh
+pixi global update dhydro-tools
+```
+
+Run this command from the repository directory to reinstall the CLI tools.
+
+```sh
+pixi global install --path . --force-reinstall
+```
+
+Remove the environment and its commands together.
+
+```sh
+pixi global uninstall dhydro-tools
+```
+
+## Development
+
+From the repository directory, install the editable package using `pixi.lock`
+and run the test suite.
+
+```sh
+pixi install
+pixi run test
+```
+
+Prefix the export examples with `pixi run` to use the development environment.
+For global installs, Pixi builds HYDROLIB-core and MeshKernel from the recipes
+in [conda](conda) and resolves the remaining runtime dependencies from conda-forge.
 
 ## Export and inspect a model
 
 **Command line**
 
 ```sh
-pixi run export_fm_model DFM.mdu inspection.gpkg --crs EPSG:28992
+export_fm_model DFM.mdu inspection.gpkg --crs EPSG:28992
 ```
 
 **Python**
@@ -42,7 +96,7 @@ and export again.
 **Command line**
 
 ```sh
-pixi run export_fm_results DFM.mdu maximum_velocity.gpkg --crs EPSG:28992
+export_fm_results DFM.mdu maximum_velocity.gpkg --crs EPSG:28992
 ```
 
 **Python**
@@ -81,9 +135,9 @@ Pass a `Classification` to customize these bands in Python.
 **Command line**
 
 ```sh
-pixi run export_fm_plot DFM.mdu station.png --station OBS_001
-pixi run export_fm_plot DFM.mdu cell.svg --xy 195000 325000
-pixi run export_fm_plot DFM.mdu discharge.png --station OBS_001 --right-axis discharge
+export_fm_plot DFM.mdu station.png --station OBS_001
+export_fm_plot DFM.mdu cell.svg --xy 195000 325000
+export_fm_plot DFM.mdu discharge.png --station OBS_001 --right-axis discharge
 ```
 
 **Python**
