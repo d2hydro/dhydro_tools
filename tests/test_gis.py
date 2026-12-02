@@ -1,0 +1,295 @@
+import io
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import closing, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from netCDF4 import Dataset
+from test_export import write_mesh2d, write_network
+from test_time_series import _hydraulic_history, _hydraulic_map
+
+from dhydro_tools import gis
+from dhydro_tools._gis_cli import main
+from dhydro_tools._gis_publish import locked, recover
+from dhydro_tools._revision import build_revision
+
+
+class GISExportTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.mdu = self.root / "fm/River.mdu"
+        self.mdu.parent.mkdir()
+        self.mdu.write_text("[Geometry]\nnetFile=network.nc\n[Output]\nOutputDir=out\n", encoding="utf-8")
+        write_network(self.mdu.with_name("network.nc"))
+        self.out = self.root / "maps"
+        self.his = self.mdu.parent / "out/River_his.nc"
+        self.his.parent.mkdir()
+        self.revision = {"version": "0.1.0", "commit": "a" * 40, "dirty": False}
+        mock = patch("dhydro_tools.gis.generator", return_value=self.revision.copy())
+        self.generator = mock.start()
+        self.addCleanup(mock.stop)
+
+    def test_unrun_model_and_new_result(self):
+        doc = gis.export(self.mdu, self.out)
+        self.assertEqual(doc["products"][0]["path"], "model/fm-river.gpkg")
+        self.assertEqual(doc["schema_version"], 1)
+        self.assertIn("no_results", [i["code"] for i in doc["diagnostics"]])
+        self.assertEqual(gis.validate(self.out)["status"], "current")
+        with self.assertRaises(FileExistsError):
+            gis.export(self.mdu, self.out)
+        _hydraulic_history(self.his)
+        self.assertIn("added", [i["code"] for i in gis.validate(self.out)["diagnostics"]])
+        doc = gis.rebuild(self.out)
+        self.assertIn("his_maximum_velocity_structures", [layer["name"] for layer in doc["layers"]])
+        with closing(sqlite3.connect(self.out / "results/fm-river.gpkg")) as db:
+            self.assertGreater(db.execute("SELECT COUNT(*) FROM layer_styles").fetchone()[0], 0)
+        self.assertEqual(gis.validate(self.out)["status"], "current")
+
+    def test_dimr_roles_references_and_sha(self):
+        rr = self.root / "rr"
+        rr.mkdir()
+        (rr / "rain.fnm").write_text("'rain.bui' * 13. Rainfall I\n'run.out' * 22. Output O\n")
+        (rr / "rain.bui").write_bytes(b"rain data")
+        rtc = self.root / "rtc"
+        rtc.mkdir()
+        (rtc / "rtcDataConfig.xml").write_text("<config><importSeries><timeSeriesFile>in.csv</timeSeriesFile>"
+                                              "</importSeries><exportSeries><timeSeriesFile>out.csv</timeSeriesFile>"
+                                              "</exportSeries></config>")
+        (rtc / "in.csv").touch()
+        ext = self.mdu.with_name("bnd.ext")
+        ext.write_text("[boundary]\nforcingFile=shared.bc\n[boundary]\nforcingFile=shared.bc\n")
+        bc = self.mdu.with_name("shared.bc")
+        bc.write_bytes(b"abc")
+        self.mdu.write_text(self.mdu.read_text() + "[External Forcing]\nextForceFileNew=bnd.ext\n")
+        dimr = self.root / "dimr_config.xml"
+        dimr.write_text('<dimrConfig xmlns="http://schemas.deltares.nl/dimr"><control><parallel>'
+                        '<startGroup><start name="r"/></startGroup><startGroup><start name="c"/></startGroup>'
+                        '<start name="f"/></parallel></control>'
+                        '<component name="f"><library>dflowfm</library><workingDir>fm</workingDir>'
+                        '<inputFile>River.mdu</inputFile></component>'
+                        '<component name="r"><library>rr_dll</library><workingDir>rr</workingDir>'
+                        '<inputFile>rain.fnm</inputFile></component>'
+                        '<component name="c"><library>FBCTools_BMI</library><workingDir>rtc</workingDir>'
+                        '<inputFile>.</inputFile></component>'
+                        '<coupler name="rc"><sourceComponent>r</sourceComponent><targetComponent>c</targetComponent>'
+                        '<item><sourceName>q</sourceName><targetName>Q</targetName></item></coupler></dimrConfig>')
+        doc = gis.export(dimr, self.out)
+        self.assertEqual([c["type"] for c in doc["components"]], ["fm", "rr", "rtc"])
+        self.assertTrue(all(c["active"] for c in doc["components"]))
+        with closing(sqlite3.connect(self.out / "model/dimr.gpkg")) as db:
+            self.assertEqual(db.execute("SELECT source, target FROM exchanges").fetchall(), [("q", "Q")])
+        self.assertTrue({"rr/rain.bui", "fm/shared.bc", "rtc/in.csv"} <= set(doc["sources"]))
+        self.assertFalse({"rr/run.out", "rtc/out.csv"} & set(doc["sources"]))
+        self.assertEqual(gis.validate(self.out)["status"], "current")
+        before = bc.stat()
+        bc.write_bytes(b"xyz")
+        os.utime(bc, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.assertIn("changed", [d["code"] for d in gis.validate(self.out)["diagnostics"]])
+        ext.write_text("[boundary]\nforcingFile=other.bc\n")
+        (ext.parent / "other.bc").write_bytes(b"abc")
+        changes = gis.validate(self.out)["diagnostics"]
+        self.assertIn(("removed", "fm/shared.bc"), [(i["code"], i.get("source")) for i in changes])
+        self.assertIn("reference_added", [i["code"] for i in changes])
+
+    def test_pure_2d_model_and_his_with_only_water_levels(self):
+        write_mesh2d(self.mdu.with_name("network.nc"))
+        with Dataset(self.his, "w") as data:
+            data.createDimension("stations", 1)
+            data.createDimension("time", 2)
+            clock = data.createVariable("time", "d", ("time",))
+            clock.units = "hours since 2020-01-01"
+            clock[:] = [0, 1]
+            data.createVariable("station_id", str, ("stations",))[0] = "A"
+            for name, value in [("station_x_coordinate", 1), ("station_y_coordinate", 2)]:
+                data.createVariable(name, "d", ("stations",))[:] = [value]
+            water = data.createVariable("waterlevel", "d", ("time", "stations"))
+            water.units = "m"
+            water[:] = [[1], [2]]
+        doc = gis.export(self.mdu, self.out, crs="EPSG:28992")
+        self.assertIn("mesh2d_faces", [layer["name"] for layer in doc["layers"]])
+        self.assertEqual(len(doc["products"]), 1)
+        self.assertIn("waterlevel", doc["components"][0]["time_series"]["his"]["variables"])
+        self.assertEqual(gis.plot(self.out, [{"component": "River", "station": "A"}])["status"], "complete")
+        self.his.unlink()
+        self.assertEqual(gis.validate(self.out)["status"], "stale")
+
+    def test_components_have_independent_names_and_relocated_sources(self):
+        declarations = "".join(
+            f'<component name="{name}"><library>dflowfm</library><workingDir>fm</workingDir>'
+            '<inputFile>River.mdu</inputFile></component>' for name in ("RIVER", "River"))
+        entry = self.root / "dimr_config.xml"
+        entry.write_text("<dimrConfig>" + declarations + "</dimrConfig>")
+        doc = gis.export(entry, self.out)
+        products = [p for p in doc["products"] if p["component"]]
+        self.assertEqual({p["component"] for p in products}, {"RIVER", "River"})
+        self.assertEqual(len({p["path"].casefold() for p in products}), 2)
+        copy = self.root / "shared/offline"
+        copy.parent.mkdir()
+        self.out.rename(copy)
+        self.assertEqual(gis.validate(copy)["status"], "unverified")
+        self.assertEqual(gis.validate(copy, entrypoint=entry)["status"], "current")
+
+    def test_unknown_reference_and_source_change_during_export(self):
+        ext = self.mdu.with_name("bnd.ext")
+        ext.write_text("[boundary]\nfutureSetting=new.nc\n")
+        self.mdu.write_text(self.mdu.read_text() + "[External Forcing]\nextForceFileNew=bnd.ext\n")
+        doc = gis.export(self.mdu, self.out)
+        self.assertIn("unknown_reference", [d["code"] for d in doc["diagnostics"]])
+        self.assertEqual(gis.validate(self.out)["status"], "unverified")
+        original = gis.export_fm_model
+        def mutate(*args, **kwargs):
+            output = original(*args, **kwargs)
+            _hydraulic_history(self.his)
+            return output
+        manifest = (self.out / "manifest.json").read_bytes()
+        with patch.object(gis, "export_fm_model", mutate), self.assertRaisesRegex(ValueError, "changed"):
+            gis.rebuild(self.out)
+        self.assertEqual(manifest, (self.out / "manifest.json").read_bytes())
+
+    def test_face_relation_uses_native_id_after_reordering(self):
+        write_mesh2d(self.mdu.with_name("network.nc"))
+        path = self.his.with_name("River_map.nc")
+        _hydraulic_map(path)
+        with Dataset(path, "a") as data:
+            data["Floodplain_face_id"][0] = "c"
+            data["Floodplain_face_id"][1] = "a"
+            data["Floodplain_face_id"][2] = "b"
+        doc = gis.export(self.mdu, self.out)
+        layer = next(item for item in doc["layers"] if item["name"] == "map_maximum_velocity_2d_faces")
+        self.assertEqual(layer["relations"][0]["from_fields"], ["element_id"])
+        self.assertEqual(layer["relations"][0]["to_fields"], ["element_id"])
+        self.assertTrue(layer["relations"][0]["layer"].endswith("/mesh2d_faces"))
+        with Dataset(path, "a") as data:
+            data["Floodplain_face_id"][0] = "unknown"
+        report = gis.plot(self.out, [{"component": "River", "face_id": "a"}])
+        self.assertEqual(report["products"], [])
+        self.assertIn("changed", report["diagnostics"][0]["message"])
+
+    def test_changed_source_during_rendering_is_not_published(self):
+        _hydraulic_history(self.his)
+        gis.export(self.mdu, self.out)
+        original = gis.export_fm_plot
+        def mutate(*args, **kwargs):
+            output = original(*args, **kwargs)
+            with Dataset(self.his, "a") as data:
+                data["waterlevel"][0, 0] = 77
+            return output
+        before = (self.out / "manifest.json").read_bytes()
+        with patch.object(gis, "export_fm_plot", mutate), self.assertRaisesRegex(ValueError, "changed"):
+            gis.plot(self.out, [{"component": "River", "station": "OBS_001"}])
+        self.assertEqual(before, (self.out / "manifest.json").read_bytes())
+        self.assertFalse((self.out / "plots").exists())
+
+    def test_plot_checks_hash_for_ids_and_indices_and_rebuild_discards_plots(self):
+        _hydraulic_history(self.his)
+        doc = gis.export(self.mdu, self.out)
+        source = doc["components"][0]["results"]["his"]
+        by_id = {"component": "River", "station": "OBS_001"}
+        by_index = {"component": "River", "layer": "his_maximum_velocity_observation_points",
+                    "source_index": 0, "source_sha256": doc["sources"][source]["sha256"]}
+        items = [by_id, by_index, {"component": "River", "station": "missing"}]
+        report = gis.plot(self.out, items)
+        self.assertEqual(len(report["products"]), 2, report)
+        self.assertEqual(len(report["diagnostics"]), 1)
+        with Dataset(self.his, "a") as data:
+            data["waterlevel"][0, 0] = 42
+        with patch("dhydro_tools.gis.export_fm_plot") as renderer:
+            report = gis.plot(self.out, items[:2])
+            renderer.assert_not_called()
+        self.assertEqual(len(report["diagnostics"]), 2)
+        (self.out / "plots/unlisted.png").touch()
+        (self.out / "inspection.qgz").write_bytes(b"user")
+        if os.name == "nt":
+            with (self.out / "model/fm-river.gpkg").open("rb"), self.assertRaisesRegex(PermissionError, "Close"):
+                gis.rebuild(self.out)
+            self.assertTrue((self.out / "plots/unlisted.png").exists())
+        with patch("dhydro_tools.gis.export_fm_plot") as renderer:
+            new = gis.rebuild(self.out)
+            renderer.assert_not_called()
+        self.assertFalse(list((self.out / "plots").glob("*")))
+        self.assertFalse(any(p["kind"] == "plot" for p in new["products"]))
+        self.assertEqual((self.out / "inspection.qgz").read_bytes(), b"user")
+        self.assertEqual(gis.plot(self.out, [by_index])["products"], [])
+
+    def test_publish_failure_preserves_previous_files_and_manifest(self):
+        gis.export(self.mdu, self.out)
+        plots = self.out / "plots"
+        plots.mkdir()
+        (plots / "old.png").touch()
+        manifest = self.out / "manifest.json"
+        old = manifest.read_bytes()
+        original_rename = Path.rename
+        def fail_manifest(path, dest):
+            if dest == manifest and path.parent.name.startswith(".dhydro-gis-"):
+                raise PermissionError("test publication failure")
+            return original_rename(path, dest)
+        with patch.object(Path, "rename", fail_manifest), self.assertRaisesRegex(PermissionError, "publication failure"):
+            gis.rebuild(self.out)
+        self.assertEqual(manifest.read_bytes(), old)
+        self.assertTrue((plots / "old.png").exists())
+        self.assertEqual(gis.validate(self.out)["status"], "current")
+        with locked(self.out), self.assertRaisesRegex(OSError, "in use"):
+            gis.rebuild(self.out)
+
+    def test_cli_status_provenance_and_invalid_product(self):
+        gis.export(self.mdu, self.out)
+        for key in ("version", "commit"):
+            self.generator.return_value = {**self.revision, key: "different"}
+            self.assertEqual(gis.validate(self.out)["status"], "stale")
+        self.generator.return_value = {**self.revision, "dirty": True}
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(main(["validate", str(self.out), "--json"]), 3)
+        self.assertEqual(json.loads(output.getvalue())["status"], "unverified")
+        (self.out / "model/fm-river.gpkg").unlink()
+        self.assertEqual(gis.validate(self.out)["status"], "invalid")
+
+    def test_interrupted_publication_recovers_before_and_after_manifest(self):
+        gis.export(self.mdu, self.out)
+        (self.out / "plots").mkdir()
+        plot = self.out / "plots/saved.png"
+        plot.write_bytes(b"old")
+        manifest = (self.out / "manifest.json").read_bytes()
+        script = """
+import os, sys
+from pathlib import Path
+from unittest.mock import patch
+from dhydro_tools import gis
+root, stop = Path(sys.argv[1]), sys.argv[2]
+rename = Path.rename
+def interrupt(path, target):
+    result = rename(path, target)
+    if path.parent.name.startswith('.dhydro-gis-') and target == root / 'manifest.json' and stop == 'after':
+        os._exit(13)
+    if path == root / 'plots' and stop == 'before':
+        os._exit(13)
+    return result
+with patch.object(Path, 'rename', interrupt):
+    gis.rebuild(root)
+"""
+        for where in ("before", "after"):
+            with self.subTest(where=where):
+                run = subprocess.run([sys.executable, "-c", script, str(self.out), where],
+                                     capture_output=True, text=True)
+                self.assertEqual(run.returncode, 13, run.stderr)
+                self.assertEqual(gis.validate(self.out)["status"], "invalid")
+                with locked(self.out):
+                    recover(self.out)
+                self.assertEqual(plot.read_bytes(), b"old")
+                self.assertEqual((self.out / "manifest.json").read_bytes(), manifest)
+                self.assertEqual(gis.validate(self.out)["status"], "current")
+
+    def test_release_revision_requires_known_source(self):
+        with patch.dict(os.environ, {"DHYDRO_TOOLS_BUILD_COMMIT": ""}):
+            with self.assertRaisesRegex(ValueError, "revision"):
+                build_revision(self.root)
+        with patch.dict(os.environ, {"DHYDRO_TOOLS_BUILD_COMMIT": "c" * 40}):
+            self.assertEqual(build_revision(self.root), {"commit": "c"*40, "dirty": False})

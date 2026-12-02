@@ -129,6 +129,13 @@ class ModelMeshTest(unittest.TestCase):
         model.to_geopackage(self.output)
         self.assertNotIn("links_1d2d", dict(list_layers(self.output)))
 
+    def test_contact_roles_with_spaces_around_colons(self):
+        write_network(self.network)
+        write_mesh2d(self.network, contacts=[(0, 0)])
+        with Dataset(self.network, "r+") as data:
+            data["link1d2d"].contact = "calculation: node mesh2d : face"
+        self.assertEqual(len(Model.read(self.mdu).links_1d2d), 1)
+
     def test_reports_invalid_contact_and_publishes_no_output(self):
         write_network(self.network)
         write_mesh2d(self.network, contacts=[(0, 0), (1, 3)])

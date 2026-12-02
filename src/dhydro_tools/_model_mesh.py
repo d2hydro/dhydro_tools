@@ -1,3 +1,5 @@
+import re
+
 import numpy as np
 import pandas as pd
 import shapely
@@ -114,7 +116,7 @@ def _read_links(dataset, mesh1d, nodes, face_geometry, faces, crs):
         f"{mesh1d.name if mesh1d is not None else 'mesh1d'}:node".casefold(),
         f"{face_mesh}:face".casefold(),
     ]
-    roles = getattr(contact, "contact", "").casefold().split()
+    roles = re.sub(r"\s*:\s*", ":", getattr(contact, "contact", "").casefold()).split()
     if not roles and contact.name.casefold() == "link1d2d":
         roles = expected
     if sorted(roles) != sorted(expected):

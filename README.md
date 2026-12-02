@@ -2,6 +2,7 @@
 
 Inspect D-HYDRO models and simulation results.
 
+- [Export a GIS directory](#export-a-gis-directory)
 - [Export and inspect a model](#export-and-inspect-a-model)
 - [Export maximum velocities](#export-maximum-velocities)
 - [Plot time series](#plot-time-series)
@@ -17,7 +18,7 @@ pixi global install --path .
 ```
 
 Pixi creates one `dhydro-tools` environment with Python and Matplotlib and
-exposes all three export commands and the existing `dhydro-export` command.
+exposes `dhydro-gis`, the three FM commands and `dhydro-export`.
 Keep the local checkout at its installation path. Pixi uses its source files and
 QGIS styles directly. With Pixi's global bin directory on your user `PATH`
 (`%USERPROFILE%\.pixi\bin` by default), the commands work from any directory.
@@ -59,6 +60,71 @@ pixi run test
 Prefix the export examples with `pixi run` to use the development environment.
 For global installs, Pixi builds HYDROLIB-core and MeshKernel from the recipes
 in [conda](conda) and resolves the remaining runtime dependencies from conda-forge.
+
+## Export a GIS directory
+
+Run either command for a new export. Supply `--crs EPSG:28992` if that is the
+source CRS and the network omits it.
+
+```sh
+dhydro-gis export DFM.mdu
+dhydro-gis export dimr_config.xml
+```
+
+The default destination is `gis` beside the input. Pass a second path to choose
+another destination. An MDU exports the FM model, including before its first run.
+A DIMR configuration also records the components and their exchanges in
+`model/dimr.gpkg`. Open the styled model GeoPackages in `model/` and available
+FM speed maxima in `results/`. Keep the original NetCDF files for new plots.
+
+`manifest.json` identifies the exporter version and Git commit, source hashes,
+components, product paths, layer groups, fields and object references. Product
+paths are relative to the manifest. Source paths are relative to the original
+entrypoint directory where possible.
+
+### Validate or rebuild the maps
+
+```sh
+dhydro-gis validate gis --json
+dhydro-gis rebuild gis
+```
+
+Validation checks the products and reads all source files, including large
+NetCDFs, to calculate SHA-256. The JSON report lists the causes. Exit codes
+are 0 for current, 1 for stale, 2 for invalid and 3 for unverified. Local
+uncommitted generator changes give an unverified result. Use `--entrypoint PATH`
+to locate a moved source model.
+
+Close the export's GeoPackages in QGIS before rebuilding. A successful rebuild
+replaces the maps and **clears all files in the reserved `gis/plots/` directory**.
+Keep figures you want to retain elsewhere.
+
+### Plot selected objects
+
+Put the component IDs from the manifest and the native object IDs in
+`selection.json`. This example selects a station from component `DFM`.
+
+```json
+[{"component": "DFM", "station": "OBS_001"}]
+```
+
+```sh
+dhydro-gis plot gis --objects selection.json --json
+```
+
+Select multiple objects by adding entries to the array. Each available series
+produces one PNG in `plots/`. The report identifies failed selections. For a
+row-index selection, copy the component, layer name and source digest from the
+result layer's `plot_selector` and fill the listed fields from the selected row.
+A changed result file requires a rebuild before plotting.
+
+```python
+from dhydro_tools import gis
+
+manifest = gis.export("DFM.mdu")
+report = gis.validate("gis")
+plots = gis.plot("gis", [{"component": "DFM", "station": "OBS_001"}])
+```
 
 ## Export and inspect a model
 
