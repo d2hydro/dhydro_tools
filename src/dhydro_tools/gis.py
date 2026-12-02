@@ -15,7 +15,7 @@ from pyogrio import write_dataframe
 from . import _gis_manifest as catalog
 from . import export_fm_model, export_fm_plot
 from ._gis_publish import check_packages, locked, publish, recover
-from ._gis_sources import Inventory, diagnostic, digest, identity, locator
+from ._gis_sources import Inventory, diagnostic, digest, export_scope, identity, locator, model_root
 from ._locations import HIS_LAYERS
 from ._model import result_files
 from ._revision import generator
@@ -80,16 +80,18 @@ def _results(manifest, directory, entry, component, name, crs):
         manifest["diagnostics"].append(diagnostic("no_results", "No result files available", component=component["id"]))
 
 
-def _build(entry, directory, output, crs):
+def _build(entry, directory, output, crs, model_directory):
     inventory = Inventory(entry)
     manifest = dict(schema_version=1, generator=generator(), entrypoint=locator(entry, output),
+                    export_scope=export_scope(entry),
+                    model_root=locator(model_directory, output) if model_directory else None,
                     options={"crs": str(crs) if crs else None}, components=inventory.components,
                     sources=inventory.sources, references=inventory.references, products=[], layers=[],
                     groups=[], diagnostics=inventory.diagnostics,
                     couplings=[dict(id=c["id"], source=c["source"], target=c["target"],
                                     exchanges="model/dimr.gpkg/exchanges") for c in inventory.couplings])
     (directory / "model").mkdir()
-    if entry.suffix.lower() == ".xml":
+    if manifest["export_scope"] == "dimr":
         relative = "model/dimr.gpkg"
         _dimr_tables(directory / relative, inventory)
         catalog.describe(manifest, directory, relative, None, "Components and exchanges")
@@ -112,22 +114,53 @@ def _paths(manifest):
 
 
 def export(entrypoint, output=None, *, crs=None):
-    """Export a new GIS directory and return its manifest."""
+    """Export the entrypoint's scope to output or to gis in the model root."""
     entry = Path(entrypoint).resolve(strict=True)
-    root = Path(output).absolute() if output is not None else entry.parent / "gis"
+    model_directory = model_root(entry, explicit_output=output is not None)
+    root = Path(output).absolute() if output is not None else model_directory / "gis"
     with locked(root):
         if os.path.lexists(root):
+            if (root / "manifest.json").is_file():
+                try:
+                    existing = catalog.read(root)
+                except (OSError, ValueError, TypeError, KeyError) as error:
+                    raise FileExistsError(f"Output already exists: {root}. {error}") from error
+                raise FileExistsError(
+                    f"{root} already contains a {export_scope(existing['entrypoint']).upper()} export "
+                    f"from {existing['entrypoint']}. Rebuild that export, move it or choose another output directory."
+                )
             raise FileExistsError(f"Output already exists: {root}")
         with TemporaryDirectory(dir=root.parent, prefix=".dhydro-gis-") as work:
             stage = Path(work) / "gis"
             stage.mkdir()
-            manifest = _build(entry, stage, root, crs)
+            manifest = _build(entry, stage, root, crs, model_directory)
             stage.rename(root)
     return manifest
 
 
 def _entry(root, manifest, override):
-    return Path(override).resolve() if override is not None else (root / manifest["entrypoint"]).resolve()
+    recorded = (root / manifest["entrypoint"]).resolve()
+    if override is None:
+        return recorded
+    entry = Path(override).resolve()
+    if entry == recorded:
+        return entry
+    # Relocation preserves the entrypoint's path within its model. Older manifests
+    # only recorded the source name relative to its own directory.
+    relative = Path(recorded.name)
+    candidate = Path(entry.name)
+    if candidate == relative and manifest.get("model_root"):
+        relative = recorded.relative_to((root / manifest["model_root"]).resolve())
+        new_base = model_root(entry, explicit_output=True)
+        if new_base is not None and new_base != entry.parent:
+            candidate = entry.relative_to(new_base)
+        else:
+            # A relocated FM source can be supplied without its enclosing DIMR.
+            candidate = Path(*entry.parts[-len(relative.parts):])
+    if candidate != relative:
+        raise ValueError(f"Expected the recorded {export_scope(recorded).upper()} entrypoint {relative}, got {entry}. "
+                         "Choose another output directory for a different export.")
+    return entry
 
 
 def rebuild(directory, *, entrypoint=None):
@@ -140,7 +173,7 @@ def rebuild(directory, *, entrypoint=None):
         entry = _entry(root, old, entrypoint)
         with TemporaryDirectory(dir=root.parent, prefix=".dhydro-gis-") as work:
             stage = Path(work)
-            new = _build(entry, stage, root, old["options"]["crs"])
+            new = _build(entry, stage, root, old["options"]["crs"], model_root(entry, explicit_output=True))
             old_paths = [*_paths(old), "manifest.json", "plots"]
             new_paths = [*_paths(new), "manifest.json"]
             # Never replace a model input with an export product.

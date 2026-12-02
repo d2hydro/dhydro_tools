@@ -12,22 +12,23 @@ Uitvoerbaar · 2 december 2026 · bronrevisie `a360fadc75070767da3265a177179b3e8
 
 ## Architectuurbesluiten
 
-De duurzame keuzes staan in vier besluiten. De eerste implementatie omvat de export en een contracttest met een manifestlezer zonder QGIS. Pluginontwikkeling en het afzonderlijke releaseartifact horen bij een volgende opdracht.
+De duurzame keuzes staan in de volgende besluiten. De eerste implementatie omvat de export en een contracttest met een manifestlezer zonder QGIS. Pluginontwikkeling en het afzonderlijke releaseartifact horen bij een volgende opdracht.
 
 - [Manifest en grens met de toekomstige plugin](../../../adr/0001-manifest-as-gis-consumer-contract.md)
 - [Herleidbare objectverwijzingen](../../../adr/0002-scope-object-references-to-their-source.md)
 - [Bronregistratie en herkomst van de generator](../../../adr/0003-validate-the-source-set-and-generator-revision.md)
 - [Vaste uitgave en levensduur van grafieken](../../../adr/0004-rebuild-the-fixed-gis-export-after-closing-its-layers.md)
+- [Vertrekpunt, exportscope en modelroot](../../../adr/0005-separate-export-scope-from-the-model-root.md)
 
 ## Uitwerking voor de eerste versie
 
-**Productindeling.** Gebruik `gis/manifest.json`, `model/<component>.gpkg` en alleen bij geëxporteerde resultaatlagen `results/<component>.gpkg`. Bewaar de DIMR-inventaris in `model/dimr.gpkg` met attribuuttabellen voor componenten, gerichte koppelingen en hun bron- en doelvariabelen. Maak `plots/` op aanvraag. Reserveer `profiles/` voor toekomstige producten. Ontleen de FM-bestandsnaam aan de componentinstantie, met prefix `fm-` en Windows-bestendige naam. Disambigueer naamconflicten deterministisch op de originele instantie-ID, onafhankelijk van declaratievolgorde. Bij een MDU hoort één FM-component bij dat vertrekpunt. Zoek daarbij nooit naar een mogelijke DIMR in een bovenliggende map. Verplaatsbare productpaden zijn relatief aan het manifest.
+**Productindeling.** Gebruik `gis/manifest.json`, `model/<component>.gpkg` en alleen bij geëxporteerde resultaatlagen `results/<component>.gpkg`. Bewaar de DIMR-inventaris in `model/dimr.gpkg` met attribuuttabellen voor componenten, gerichte koppelingen en hun bron- en doelvariabelen. Maak `plots/` op aanvraag. Reserveer `profiles/` voor toekomstige producten. Ontleen de FM-bestandsnaam aan de componentinstantie, met prefix `fm-` en Windows-bestendige naam. Disambigueer naamconflicten deterministisch op de originele instantie-ID, onafhankelijk van declaratievolgorde. Bij een MDU hoort één FM-component bij dat vertrekpunt. Gebruik voor de standaardbestemming de modelroot volgens ADR 0005. Verplaatsbare productpaden zijn relatief aan het manifest.
 
 **Manifest v1.** Geef het contract een eigen geheel versienummer, onafhankelijk van de packageversie. De eerste lezer accepteert aanvullende optionele velden binnen v1 en rapporteert een onbekende hoofdversie. Leg de volgende secties vast met een klein voorbeeldmanifest als contracttest.
 
 | Sectie | Inhoud en verantwoordelijkheid |
 | --- | --- |
-| `generator`, `entrypoint`, `options` | Packageversie, volledige Git-commit, status werkboom, bronlocator van MDU of DIMR en reproduceerbare exportopties, waaronder een opgegeven CRS. |
+| `generator`, `entrypoint`, `export_scope`, `model_root`, `options` | Packageversie, volledige Git-commit, status werkboom, gekozen bronbestand, reikwijdte, modelmap en reproduceerbare exportopties, waaronder een opgegeven CRS. |
 | `components`, `couplings` | Oorspronkelijke instantie-ID, type, bibliotheek, werkdirectory, invoer en beschikbaarheid. Per koppeling de twee instanties, richting en verwijzing naar de tabelrijen met de gedeclareerde uitwisselingen. Een onbekende component blijft bij naam herkenbaar. |
 | `sources`, `references` | Bestandssleutel, pad ten opzichte van het vertrekpunt waar mogelijk, rol, grootte en SHA-256. Per verwijzing de eigenaar, gedeclareerde referentie en doel. Een gedeeld bestand heeft één inhoudshash en kan meerdere relaties hebben. Verwachte optionele resultaten blijven herkenbaar als ze ontbreken. |
 | `products`, `layers`, `groups` | Relatieve productpaden, component, laagnaam en soort, CRS, veldrollen inclusief ID, label en eenheid, beschikbare objectselectie en relaties. Een groep bevat verwijzingen naar werkelijk aanwezige lagen. Stijlen komen uit de GeoPackage. Formulieren en tooltips volgen uit veldrollen en relaties. |
@@ -71,6 +72,25 @@ De duurzame keuzes staan in vier besluiten. De eerste implementatie omvat de exp
 Behandel tijdens de broninventarisatie een ontbrekend vereist FM-netwerk als een invoerfout. Een nog ontbrekend optioneel resultaat is een normale toestand. Gebruik bij niet te lezen of niet-ondersteunde resultaatbronnen een specifieke diagnose per bron, zodat de modelinspectie mogelijk blijft. Tijdens het bouwen moeten selectie en gehashte inhoud overeenkomen met de gelezen bronnen. Controleer de geïnventariseerde set en bestandsidentiteiten opnieuw voor publicatie en stop als een bron tijdens het lezen wisselt. Leg deze grens vast in de contracttest met een lopende berekening.
 
 ## Onderzoeksstatus
+
+### Aanvulling centrale GIS-map
+
+Uitvoerbaar · 2 december 2026 · bronrevisie `0ade1804936dedd750df175d9bf98b929e94cb65` · werkboom schoon bij aanvang. De aanvulling herziet de oorspronkelijke keuze om uitsluitend naast het vertrekpunt te publiceren. Zie GIS-12 t/m GIS-14 in het [functionele plan](functioneel.md).
+
+Op de onderzochte revisie gebruikte de [export](../../../../src/dhydro_tools/gis.py) de map van het entrypoint als standaardlocatie voor `gis` en als basis voor bronverwijzingen. De [DIMR-inventarisatie](../../../../src/dhydro_tools/_gis_sources.py) kent de velden `library`, `workingDir` en `inputFile`. Daarmee is lidmaatschap op het concrete FM-invoerpad toetsbaar zonder componentbestanden te openen. De toenmalige [GIS-tests](../../../../tests/test_gis.py) gebruikten een expliciete bestemming, waaronder een configuratie met twee instanties die dezelfde MDU aanwijzen.
+
+Een proef met een tijdelijke `fm/River.mdu` en een verwijzende `dimr_config.xml` bevestigde twee uitkomsten op deze revisie. De MDU schreef standaard naar `fm/gis`. Na een DIMR-export liet `rebuild(gis, entrypoint=mdu)` alleen het FM-GeoPackage over en verdween `model/dimr.gpkg`.
+
+Grilling afgerond via de persoonlijke skills `grill-with-docs`, `grilling` en `domain-modeling` in `~/.codex/skills/`. In ronde 1 koos de modelleur FM-scope bij een MDU en een expliciete bestemming bij meerdere passende modelroots. In ronde 2 bevestigde de modelleur bescherming van de bestaande scope en het volledige ontwerp. De drie begrippen staan in het functionele plan, de duurzame keuze in ADR 0005.
+
+1. Deel de resolutie van het DIMR-componentpad met de broninventaris. Bekijk uitsluitend XML-bestanden direct in de MDU-map en de bovenliggende mappen. Herken de DIMR-root en vergelijk het opgeloste FM-invoerpad. Hiermee werken afwijkende confignamen, gedeelde MDU’s en geneste componentmappen zonder recursief zoeken. Een mapnaam zoals `fm` bewijst geen lidmaatschap (GIS-12/13).
+2. Registreer `export_scope` en `model_root` als uitbreidingen van manifest v1. Beide locatievelden, `entrypoint` en `model_root`, zijn locators vanaf de exportmap. Bij expliciete uitvoer en meerdere passende roots is `model_root` null. Bronsleutels blijven relatief aan het entrypoint. Een gevonden DIMR bepaalt voor een MDU alleen de locatie en valt buiten de FM-bronset (GIS-12/13).
+3. Hergebruik de bestaande publicatiecontrole. Meld bij een conflict de opgeslagen scope en het vertrekpunt. Bewaak dezelfde identiteit bij een verplaatst vertrekpunt, ook voor plots en validatie. Een bestaand v1-manifest zonder de nieuwe velden blijft leesbaar. Herbouw werkt dat manifest bij op zijn bestaande locatie (GIS-14).
+4. Toets standaardlocaties, meerdere roots, expliciete bestemmingen, afwijkende namen en beide volgorden van FM/DIMR. Vergelijk bij geweigerde herbouw het manifest, de GeoPackages en een grafiek met de oorspronkelijke bestanden. Voer de GIS-tests en de volledige Pixi-suite uit. Werk de gebruikersvoorbeelden bij.
+
+Uitgevoerd op Windows. Alle 83 tests slaagden met `pixi run --locked test`. De vier nieuwe GIS-tests dekken GIS-12 t/m GIS-14 en herbouw van oudere uitgaven. De CLI uit de gebouwde wheel is buiten de checkout gebruikt voor een centrale FM-export en een DIMR-export met expliciete bestemming. Bij de Geleenbeek-aanlevering van 30 november 2026 wees `fm/DFM.mdu` de map met `dimr_config.xml` aan als modelroot.
+
+### Eerder onderzoek naar de eerste GIS-export
 
 Read-only inspectie van code, testgevallen, packageconfiguratie en praktijkbestanden is uitgevoerd. Implementatie- en integratietests horen bij de uitvoeringsfase. Het interview via `grill-with-docs` gebruikt `grilling` en `domain-modeling` uit de persoonlijke Codex-skillmap.
 

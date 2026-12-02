@@ -67,16 +67,23 @@ def _starts(control):
             yield from _starts(value)
 
 
-def components(entry):
-    if entry.suffix.lower() == ".mdu":
-        return [dict(id=entry.stem, type="fm", working_dir=".", input=entry.name,
-                     library="dflowfm", active=True)], []
-    if entry.suffix.lower() != ".xml":
-        raise ValueError("Expected an MDU or DIMR configuration")
-    if not entry.is_file():
-        raise FileNotFoundError(entry)
+def export_scope(entry):
+    suffix = Path(entry).suffix.lower()
+    if suffix == ".mdu":
+        return "fm"
+    if suffix == ".xml":
+        return "dimr"
+    raise ValueError("Expected an MDU or DIMR configuration")
+
+
+def _dimr_config(entry):
+    # Other model XML files can be large. Inspect only their first element.
+    with entry.open("rb") as stream:
+        events = ElementTree.iterparse(stream, events=("start",))
+        if next(events)[1].tag not in ("dimrConfig", "{http://schemas.deltares.nl/dimr}dimrConfig"):
+            return None
     try:
-        config = DIMRParser.parse(entry)
+        return DIMRParser.parse(entry)
     except IndexError:
         # HYDROLIB 0.8.1 expects qualified tags, including for simple local configs.
         parser = etree.XMLParser(remove_comments=True, no_network=True, resolve_entities=False)
@@ -86,10 +93,12 @@ def components(entry):
         for node in root.iter():
             if "}" not in node.tag:
                 node.tag = "{http://schemas.deltares.nl/dimr}" + node.tag
-        config = DIMRParser._node_to_dictionary(root, True)
+        return DIMRParser._node_to_dictionary(root, True)
+
+
+def _dimr_components(config):
     active = set(_starts(config.get("control")))
     instances = []
-    exchanges = []
     for item in _items(config.get("component")):
         name = item["name"]
         library = item["library"].strip()
@@ -97,9 +106,53 @@ def components(entry):
                 "fbctools_bmi": "rtc"}.get(library.lower(), "unknown")
         instances.append(dict(id=name, type=kind, library=library, active=name in active,
                               working_dir=item.get("workingDir", "."), input=item.get("inputFile") or "."))
+    return instances
+
+
+def _component_path(directory, component):
+    work = resolve_input(directory, component["working_dir"].strip())
+    return resolve_input(work, component["input"].strip()).resolve()
+
+
+def model_root(entry, *, explicit_output):
+    """Find the model directory from FM input declarations in enclosing DIMR files."""
+    if export_scope(entry) == "dimr":
+        return entry.parent
+
+    matches = []
+    for parent in entry.parents:
+        for candidate in parent.glob("*.[xX][mM][lL]"):
+            if not candidate.is_file():
+                continue
+            try:
+                config = _dimr_config(candidate)
+                if config and any(c["type"] == "fm" and _component_path(parent, c) == entry
+                                  for c in _dimr_components(config)):
+                    matches.append(candidate)
+            except (OSError, SyntaxError, KeyError, ValueError, TypeError, AttributeError):
+                # Only a readable DIMR with a matching declaration establishes membership.
+                continue
+    roots = {path.parent for path in matches}
+    if len(roots) > 1:
+        if explicit_output:
+            return None
+        names = ", ".join(str(path) for path in sorted(matches))
+        raise ValueError(f"Multiple model roots for {entry}: {names}. Specify an output directory.")
+    return next(iter(roots), entry.parent)
+
+
+def components(entry):
+    if export_scope(entry) == "fm":
+        return [dict(id=entry.stem, type="fm", working_dir=".", input=entry.name,
+                     library="dflowfm", active=True)], []
+    config = _dimr_config(entry)
+    if config is None:
+        raise ValueError(f"Expected a DIMR configuration in {entry}")
+    instances = _dimr_components(config)
     names = {component["id"] for component in instances}
     if not names or len(names) != len(instances):
         raise ValueError(f"Missing or duplicate DIMR component name in {entry}")
+    exchanges = []
     for item in _items(config.get("coupler")):
         source, target = item["sourceComponent"], item["targetComponent"]
         if source not in names or target not in names:
@@ -233,8 +286,7 @@ class Inventory:
 
     def _component(self, component):
         name, kind = component["id"], component["type"]
-        work = resolve_input(self.entry.parent, component["working_dir"])
-        path = resolve_input(work, component["input"]).resolve()
+        path = _component_path(self.entry.parent, component)
         component["source"] = locator(path, self.entry.parent)
         if kind == "rtc" and path.is_dir():
             configs = []

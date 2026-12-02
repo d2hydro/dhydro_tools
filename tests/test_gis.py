@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -52,6 +53,107 @@ class GISExportTest(unittest.TestCase):
         with closing(sqlite3.connect(self.out / "results/fm-river.gpkg")) as db:
             self.assertGreater(db.execute("SELECT COUNT(*) FROM layer_styles").fetchone()[0], 0)
         self.assertEqual(gis.validate(self.out)["status"], "current")
+
+    def dimr(self, config, *inputs):
+        declarations = "".join(
+            f'<component name="FM{i}"><library>dflowfm</library><workingDir>{work}</workingDir>'
+            f'<inputFile>{filename}</inputFile></component>' for i, (work, filename) in enumerate(inputs)
+        )
+        config.write_text(f'<dimrConfig xmlns="http://schemas.deltares.nl/dimr">{declarations}</dimrConfig>')
+        return config
+
+    def test_model_root_uses_declared_fm_path_not_directory_or_xml_filename(self):
+        self.dimr(self.root / "wrong.xml", ("other", self.mdu.name))
+        (self.root / "rtc.xml").write_text("<config><component/></config>")
+        (self.root / "broken.xml").write_text("<")
+        below = self.mdu.parent / "variants"
+        below.mkdir()
+        self.dimr(below / "nested.xml", ("..", self.mdu.name))
+        standalone = gis.export(self.mdu)
+        self.assertEqual((standalone["model_root"], standalone["entrypoint"]), ("..", "../River.mdu"))
+        self.assertTrue((self.mdu.parent / "gis/manifest.json").is_file())
+
+        config = self.dimr(self.root / "coupled.XML", (".", r"fm\River.mdu"), ("fm", self.mdu.name))
+        self.dimr(self.root / "run-b.xml", ("fm", self.mdu.name))
+        central = self.root / "gis"
+        with patch("dhydro_tools.gis._dimr_tables") as dimr_tables:
+            doc = gis.export(self.mdu)
+            dimr_tables.assert_not_called()
+        self.assertEqual((doc["model_root"], doc["entrypoint"], doc["export_scope"]), ("..", "../fm/River.mdu", "fm"))
+        self.assertEqual([c["id"] for c in doc["components"]], ["River"])
+        self.assertNotIn(config.name, doc["sources"])
+        config.unlink()
+        self.assertEqual(gis.validate(central)["status"], "current")
+        explicit = gis.export(self.mdu, self.out)
+        self.assertEqual((self.out / explicit["model_root"]).resolve(), self.root)
+
+    def test_ambiguous_model_roots_allow_explicit_destination(self):
+        upper = self.dimr(self.root / "dimr_config.xml", ("fm", self.mdu.name))
+        lower = self.dimr(self.mdu.parent / "variant.xml", (".", self.mdu.name))
+        with self.assertRaisesRegex(ValueError, "Specify an output directory") as error:
+            gis.export(self.mdu)
+        for path in (upper, lower):
+            self.assertIn(str(path), str(error.exception))
+            self.assertFalse((path.parent / "gis").exists())
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(["export", str(self.mdu), str(self.out), "--json"]), 0)
+        doc = json.loads(output.getvalue())
+        self.assertIsNone(doc["model_root"])
+        self.assertEqual(doc["export_scope"], "fm")
+        self.assertEqual(gis.validate(self.out)["status"], "current")
+        self.assertIsNone(gis.rebuild(self.out)["model_root"])
+        dimr = gis.export(upper)
+        self.assertEqual((dimr["export_scope"], dimr["model_root"]), ("dimr", ".."))
+
+    def test_existing_destination_reports_and_preserves_its_scope(self):
+        config = self.dimr(self.root / "dimr_config.xml", ("fm", self.mdu.name))
+        central = self.root / "gis"
+        for first, second, scope in ((config, self.mdu, "DIMR"), (self.mdu, config, "FM")):
+            with self.subTest(scope=scope):
+                gis.export(first)
+                (central / "plots").mkdir()
+                (central / "plots/keep.png").write_bytes(b"existing figure")
+                def snapshot():
+                    return {p.relative_to(central): p.read_bytes() for p in central.rglob("*") if p.is_file()}
+                before = snapshot()
+                with self.assertRaisesRegex(FileExistsError, f"{scope} export from .*{first.name}"):
+                    gis.export(second)
+                with self.assertRaisesRegex(ValueError, f"recorded {scope} entrypoint"):
+                    gis.rebuild(central, entrypoint=second)
+                with self.assertRaisesRegex(ValueError, f"recorded {scope} entrypoint"):
+                    gis.plot(central, [], entrypoint=second)
+                self.assertEqual(gis.validate(central, entrypoint=second)["status"], "invalid")
+                self.assertEqual(before, snapshot())
+                central.rename(self.root / f"archived-{scope}")
+
+    def test_relocation_keeps_component_path_and_upgrades_old_manifest_in_place(self):
+        config = self.dimr(self.root / "dimr_config.xml", ("fm", self.mdu.name), ("other", self.mdu.name))
+        gis.export(self.mdu, self.out)
+        other = self.root / "other" / self.mdu.name
+        other.parent.mkdir()
+        shutil.copyfile(self.mdu, other)
+        with self.assertRaisesRegex(ValueError, "recorded FM entrypoint"):
+            gis.rebuild(self.out, entrypoint=other)
+        moved = self.root / "moved"
+        shutil.copytree(self.mdu.parent, moved / "fm")
+        shutil.copyfile(config, moved / config.name)
+        relocated = moved / "fm" / self.mdu.name
+        self.assertEqual(gis.validate(self.out, entrypoint=relocated)["status"], "current")
+        doc = gis.rebuild(self.out, entrypoint=relocated)
+        self.assertEqual((self.out / doc["model_root"]).resolve(), moved)
+
+        legacy = self.mdu.parent / "gis"
+        old = gis.export(self.mdu, legacy)
+        for key in ("export_scope", "model_root"):
+            del old[key]
+        (legacy / "manifest.json").write_text(json.dumps(old))
+        self.assertEqual(gis.validate(legacy)["status"], "current")
+        with self.assertRaisesRegex(ValueError, "recorded FM entrypoint"):
+            gis.rebuild(legacy, entrypoint=config)
+        updated = gis.rebuild(legacy)
+        self.assertEqual((legacy / updated["model_root"]).resolve(), self.root)
+        self.assertEqual(updated["export_scope"], "fm")
+        self.assertFalse((self.root / "gis").exists())
 
     def test_dimr_roles_references_and_sha(self):
         rr = self.root / "rr"

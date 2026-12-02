@@ -67,20 +67,34 @@ Run either command for a new export. Supply `--crs EPSG:28992` if that is the
 source CRS and the network omits it.
 
 ```sh
-dhydro-gis export DFM.mdu
+dhydro-gis export fm/DFM.mdu
 dhydro-gis export dimr_config.xml
 ```
 
-The default destination is `gis` beside the input. Pass a second path to choose
-another destination. An MDU exports the FM model, including before its first run.
-A DIMR configuration also records the components and their exchanges in
-`model/dimr.gpkg`. Open the styled model GeoPackages in `model/` and available
-FM speed maxima in `results/`. Keep the original NetCDF files for new plots.
+| Entrypoint | Export scope | Default destination |
+| --- | --- | --- |
+| `dimr_config.xml` | Declared components, exchanges and supported FM maps | `gis/` beside the XML |
+| `fm/DFM.mdu` declared in a DIMR configuration above it | This FM model and its available results | `gis/` beside that configuration |
+| Standalone `fm/DFM.mdu` | This FM model and its available results | `fm/gis/` |
+
+The exporter checks FM input paths in readable DIMR configurations in the MDU directory
+and its parents. Several configurations in one directory can identify the same
+model root. If matches occur in different directories, supply a destination,
+for example `dhydro-gis export fm/DFM.mdu inspection/fm`. An explicit destination
+always wins. Each directory holds one export. To keep both scopes, give them
+different destinations.
+
+Open the styled GeoPackages in `model/` and available FM speed maxima in
+`results/`. Models can be exported before their first run. A DIMR export lists
+components and exchanges in `model/dimr.gpkg`. Keep the original NetCDF files
+for new plots.
 
 `manifest.json` identifies the exporter version and Git commit, source hashes,
 components, product paths, layer groups, fields and object references. Product
-paths are relative to the manifest. Source paths are relative to the original
-entrypoint directory where possible.
+paths are relative to the manifest. The `entrypoint` and `model_root` locators
+are relative to the manifest where possible. If several model roots match an
+MDU exported to an explicit destination, `model_root` is null. `export_scope`
+is `fm` or `dimr`. Source paths are relative to the entrypoint directory where possible.
 
 ### Validate or rebuild the maps
 
@@ -93,7 +107,10 @@ Validation checks the products and reads all source files, including large
 NetCDFs, to calculate SHA-256. The JSON report lists the causes. Exit codes
 are 0 for current, 1 for stale, 2 for invalid and 3 for unverified. Local
 uncommitted generator changes give an unverified result. Use `--entrypoint PATH`
-to locate a moved source model.
+to locate a moved source model with the same entrypoint path within the model.
+Rebuild updates the existing export in place, including older exports in `fm/gis/`.
+To switch scope at the central location, move the existing `gis/` first and
+create a new export there.
 
 Close the export's GeoPackages in QGIS before rebuilding. A successful rebuild
 replaces the maps and **clears all files in the reserved `gis/plots/` directory**.

@@ -10,13 +10,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="dhydro-gis", description="Inspect D-HYDRO models in GIS.")
     commands = parser.add_subparsers(dest="command", required=True)
     export = commands.add_parser("export", help="Export model and available results")
-    export.add_argument("entrypoint")
-    export.add_argument("output", nargs="?")
+    export.add_argument("entrypoint", help="MDU for one FM component or DIMR XML for the coupled model")
+    export.add_argument("output", nargs="?", help="New output directory (default: gis in the model root)")
     export.add_argument("--crs")
     for command in ("validate", "rebuild", "plot"):
         sub = commands.add_parser(command)
         sub.add_argument("directory")
-        sub.add_argument("--entrypoint", help="Locate the original or relocated model")
+        sub.add_argument("--entrypoint", help="Locate the same entrypoint in a relocated model")
         if command == "plot":
             sub.add_argument("--objects", type=Path, required=True, help="JSON array of object selections")
     for sub in commands.choices.values():

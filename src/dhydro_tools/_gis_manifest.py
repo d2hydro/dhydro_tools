@@ -1,14 +1,16 @@
 """Describe exported products and check the versioned GIS consumer contract."""
 
 import json
+import os
 import re
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 
 from pyogrio import read_info
 
 from ._gis_publish import product_path
-from ._gis_sources import diagnostic
+from ._gis_sources import diagnostic, export_scope
 
 
 def write(directory, manifest):
@@ -28,6 +30,18 @@ def read(directory):
                      ("layers", list), ("groups", list), ("diagnostics", list)):
         if not isinstance(document.get(key), typ):
             raise ValueError(f"Invalid manifest field: {key}")
+    scope = export_scope(document["entrypoint"])
+    if "export_scope" in document and document["export_scope"] != scope:
+        raise ValueError("GIS export scope does not match the recorded entrypoint")
+    model_directory = document.get("model_root")
+    if model_directory is not None:
+        if not isinstance(model_directory, str) or not model_directory:
+            raise ValueError("Invalid manifest field: model_root")
+        # A detached GIS directory can be opened without access to any source volume.
+        base = Path(os.path.abspath(directory / model_directory))
+        entry = Path(os.path.abspath(directory / document["entrypoint"]))
+        if base not in entry.parents or (scope == "dimr" and base != entry.parent):
+            raise ValueError("Recorded entrypoint is outside its model root")
     generator = document["generator"]
     if not (isinstance(generator.get("version"), str) and type(generator.get("dirty")) is bool
             and re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", str(generator.get("commit")))):
