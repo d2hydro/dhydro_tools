@@ -1,0 +1,5 @@
+# Configure QGIS layer tree defaults in TOML and preserve project choices
+
+The GIS manifest identifies the available components, products and layers. QGIS reads a separate, editable `layer_tree.toml` when opening a model. Its ordered rules place the available layers into groups and set display names, checkboxes and expansion. The first matching rule claims each layer within its export. A QGIS profile can use its own file so users can change presentation for existing exports independently of exporter and plugin releases. The bundled file supplies the initial defaults. [Default configuration](../../dhydro_qgis/layer_tree.toml)
+
+The QGIS project owns subsequent changes to its tree. Reopening or rebuilding preserves the user's arrangement of surviving items. Newly introduced items take their defaults from the active TOML file. Removing the model group and opening the export again applies the whole current configuration. Component and layer identities, physical table names and embedded GeoPackage styles remain independent of display names.

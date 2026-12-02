@@ -1,0 +1,62 @@
+# D-HYDRO Tools default layer tree. Edit the items lists to change drawing order.
+# A string matches a manifest layer name. Use * for any sequence of characters.
+# The first match places the layer. Unmatched layers and empty groups are omitted.
+# Groups and layers are visible by default. Groups start expanded.
+# To rename or hide a single layer, replace its string with an entry such as
+# { layer = "branches", name = "river branches", visible = false }.
+# Set expanded = false on a group to collapse it independently of visibility.
+
+[model]
+# The default name is the directory containing the GIS export.
+visible = true
+expanded = true
+items = [{ group = "fm" }, { group = "dimr" }]
+
+[groups.fm]
+# Each FM component gets its own group named after its MDU, e.g. fm-dfm.
+per_component = "fm"
+items = [
+    { group = "results" },
+    "observation_points",
+    { group = "structures" },
+    { group = "mesh1d" },
+    "branches",
+    { group = "mesh2d" },
+]
+
+[groups.structures]
+name = "structures"
+visible = false
+strip_prefix = "structures_"
+items = [
+    "structures_compound", "structures_compound_lines",
+    "structures_pump",     "structures_pump_lines",
+    "structures_weir",     "structures_weir_lines",
+    "structures_bridge",   "structures_bridge_lines",
+    "structures_orifice",  "structures_orifice_lines",
+    "structures_culvert",  "structures_culvert_lines",
+    "structures_*",
+]
+
+[groups.mesh1d]
+name = "1d mesh"
+visible = false
+items = ["computational_nodes"]
+
+[groups.mesh2d]
+name = "2d mesh"
+visible = false
+items = [
+    { layer = "links_1d2d", name = "1d2d links" },
+    { layer = "mesh2d_faces", name = "faces" },
+]
+
+[groups.results]
+# Import results makes published result layers available to this group.
+name = "results"
+product = "results"
+items = ["*"]
+
+[groups.dimr]
+name = "components and exchanges"
+items = ["components", "couplings", "exchanges"]
