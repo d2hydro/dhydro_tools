@@ -9,7 +9,7 @@ from qgis.PyQt.QtWidgets import QApplication
 from qgis.core import QgsSettings
 
 SETTING = "dhydro_tools/runtime"
-CAPABILITIES = {"locate", "export", "validate", "rebuild", "results", "plot"}
+CAPABILITIES = {"prepare", "validate", "rebuild", "results", "plot"}
 
 
 def executable():

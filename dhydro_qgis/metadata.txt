@@ -2,7 +2,7 @@
 name=D-HYDRO Tools
 qgisMinimumVersion=3.44
 description=Inspect D-HYDRO models and simulation results.
-about=Open GIS exports, validate models and plot time series using the D-HYDRO Tools runtime. Independently developed by D2Hydro. Credits to Deltares for D-HYDRO and Ribasim.
+about=Open D-HYDRO models, inspect their GIS layers and plot time series using the D-HYDRO Tools runtime. Independently developed by D2Hydro. Credits to Deltares for D-HYDRO and Ribasim.
 version=0.1.0
 author=D2Hydro
 email=daniel@d2hydro.nl

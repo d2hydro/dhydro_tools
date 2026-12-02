@@ -11,7 +11,6 @@ from qgis.PyQt.QtWidgets import (
     QFormLayout,
     QLabel,
     QMessageBox,
-    QPushButton,
 )
 from qgis.core import QgsApplication, QgsSettings
 
@@ -131,42 +130,3 @@ class SettingsDialog(QDialog):
     def default_layout(self):
         QgsSettings().remove(LAYOUT_SETTING)
         self.refresh()
-
-
-def show_plots(parent, directory, products, details):
-    from qgis.PyQt.QtCore import QUrl
-    from qgis.PyQt.QtGui import QDesktopServices, QPixmap
-    from qgis.PyQt.QtWidgets import QScrollArea, QTabWidget, QVBoxLayout
-
-    dialog = QDialog(parent)
-    dialog.setWindowTitle("D-HYDRO Tools — Time series")
-    layout = QVBoxLayout(dialog)
-    tabs = QTabWidget()
-    for product in products:
-        path = directory / product["path"]
-        if path.resolve().parent != directory / "plots" or path.suffix != ".png":
-            continue
-        image = QLabel()
-        image.setPixmap(QPixmap(str(path)))
-        area = QScrollArea()
-        area.setWidget(image)
-        obj = product["object"]
-        name = next((str(obj[k]) for k in ("station", "structure", "face_id", "node_id", "source_index")
-                     if k in obj), path.stem)
-        tabs.addTab(area, name)
-    layout.addWidget(tabs)
-    if details:
-        label = QLabel(details)
-        label.setTextFormat(Qt.PlainText)
-        label.setWordWrap(True)
-        layout.addWidget(label)
-    buttons = QDialogButtonBox(QDialogButtonBox.Close)
-    folder = QPushButton("Open plot directory")
-    buttons.addButton(folder, QDialogButtonBox.ActionRole)
-    folder.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory / "plots"))))
-    buttons.rejected.connect(dialog.close)
-    layout.addWidget(buttons)
-    dialog.resize(850, 620)
-    dialog.setAttribute(Qt.WA_DeleteOnClose)
-    dialog.show()
-    return dialog

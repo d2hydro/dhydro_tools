@@ -8,9 +8,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from qgis import utils
-from qgis.PyQt.QtCore import QEventLoop, QTimer
+from qgis.PyQt.QtCore import QEventLoop, Qt, QTimer
 from qgis.PyQt.QtGui import QColor
-from qgis.PyQt.QtWidgets import QApplication
+from qgis.PyQt.QtWidgets import QApplication, QFileDialog, QProgressBar
 from qgis.core import QgsApplication, QgsProject, QgsSettings, QgsVectorLayer
 
 root = Path(os.environ["DHYDRO_QGIS_SMOKE"]).resolve()
@@ -60,15 +60,50 @@ def exercise():
     def run(action):
         plugin.actions[action].trigger()
         wait_until(lambda: not plugin.running)
+        assert plugin.operation_status.isHidden()
 
     wait_until(lambda: plugin.ready or plugin.runtime_text != "Checking runtime…")
     assert plugin.ready, plugin.runtime_text
     assert plugin.runtime_info["protocol"] == 1
     mark("Runtime, toolbar and editable plugin loaded")
+    pending, completed = {}, []
+
+    def defer(arguments, done, *, progress):
+        pending[arguments[0]] = done, progress
+
+    status = plugin.operation_status
+    with patch.object(runtime, "start", side_effect=defer):
+        plugin._run(["validate"], root / "first", lambda *args: completed.append(args))
+        assert status.isVisible() and "Validate export" in plugin.operation_label.text()
+        busy = status.findChild(QProgressBar)
+        assert busy.isVisible() and busy.minimum() == busy.maximum() == 0
+        plugin._run(["plot"], root / "second", lambda *args: completed.append(args))
+        assert "Plot time series" in plugin.operation_label.text() and "(+1)" in plugin.operation_label.text()
+        pending["validate"][1]("Reading results")
+        assert "Reading results" in status.toolTip()
+        QTimer.singleShot(0, lambda: pending["plot"][0](None, 2, "Plot failed"))
+        wait_until(lambda: len(completed) == 1)
+        assert status.isVisible() and "Validate export" in plugin.operation_label.text()
+        pending["validate"][0]({"status": "current"}, 0, None)
+    assert status.isHidden() and completed[0][2] == "Plot failed"
+    with patch.object(runtime, "start", side_effect=OSError("Cannot start")):
+        plugin._run(["prepare"], root / "third", lambda *args: completed.append(args))
+    assert status.isHidden() and completed[-1][2] == "Cannot start"
+    assert plugin.ready and plugin.button.toolTip() == "Runtime ready"
+    mark("Concurrent progress, event loop and error cleanup")
+
+    assert "Open GIS export" not in plugin.actions
     assert not plugin.drop_handler.handleFileDrop(str(root / "unrelated.xml"))
+    assert not plugin.drop_handler.handleFileDrop(str(root / "manifest.json"))
     river = root / "River Model"
-    assert plugin.drop_handler.handleFileDrop(str(river / "fm/DFM.mdu"))
-    wait_until(lambda: not plugin.running)
+
+    def open_model(path):
+        with patch.object(plugin, "_confirm", side_effect=AssertionError("Model opening should be automatic")):
+            assert plugin.drop_handler.handleFileDrop(str(path))
+            wait_until(lambda: not plugin.running)
+        assert plugin.operation_status.isHidden()
+
+    open_model(river / "fm/DFM.mdu")
     first = layers.find_model(project, river / "fm/gis")
     assert first is not None, (reports, notices)
     fm, = first.children()
@@ -80,12 +115,13 @@ def exercise():
     assert all(n.itemVisibilityChecked() for n in mesh.children())
     assert mesh.children()[1].layer().renderer().type() == "RuleRenderer"
     mark("MDU import and configured layer tree with embedded QML")
-    assert plugin.drop_handler.handleFileDrop(str(root / "Other Model/dimr_config.xml"))
-    wait_until(lambda: not plugin.running)
+    open_model(root / "Other Model/dimr_config.xml")
     other = layers.find_model(project, root / "Other Model/gis")
     assert other is not None, (reports, notices)
     assert len({n.name().casefold() for n in other.children()}) == 3
     assert other.children()[-1].name() == "components and exchanges"
+    open_model(root / "Other Model/fm/DFM.mdu")
+    assert plugin.target()[0] == other
     unrelated = project.addMapLayer(QgsVectorLayer("Point?crs=EPSG:28992", "background", "memory"), False)
     select(project.layerTreeRoot().addLayer(unrelated))
     assert not plugin.actions["Validate GIS export"].isEnabled()
@@ -105,14 +141,42 @@ def exercise():
     observations, = [n for n in fm.findLayers() if n.name() == "observation points"]
     select(observations)
     observations.layer().selectAll()
-    plot_calls = []
-    from dhydro_qgis import plugin as implementation
-
-    original_show = implementation.show_plots
-    with patch.object(implementation, "show_plots", side_effect=lambda *args: plot_calls.append(original_show(*args))):
+    with patch.object(runtime, "start", wraps=runtime.start) as invoke:
         run("Plot selected objects")
-    assert len(list(plot_dir.glob("*.png"))) == 3 and plot_calls, (reports, notices)
-    plot_calls[0].close()
+        panel = plugin.time_series_panel
+        window = plugin.iface.mainWindow()
+        assert panel.windowTitle() == "D-HYDRO Tools — Time series"
+        assert panel.isVisible() and window.dockWidgetArea(panel) == Qt.RightDockWidgetArea
+        assert {panel.tabs.tabText(i) for i in range(panel.tabs.count())} == {"OBS_001", "B"}
+        assert "missing" in panel.details.text()
+        assert panel.folder.isEnabled()
+        svg_files = {path: path.stat().st_mtime_ns for path in plot_dir.glob("*.svg")}
+        assert len(svg_files) == 2, (reports, notices)
+        canvas = panel.tabs.currentWidget()
+        assert canvas.renderer().isValid() and canvas.renderer().aspectRatioMode() == Qt.KeepAspectRatio
+        panel.setFloating(True)
+        assert panel.isFloating()
+        panel.resize(420, 400)
+        QApplication.processEvents()
+        before = canvas.grab().toImage()
+        panel.resize(730, 490)
+        QApplication.processEvents()
+        after = canvas.grab().toImage()
+        assert before.size() != after.size()
+        assert any(after.pixelColor(x, y).value() < 150
+                   for x in range(0, after.width(), 3) for y in range(0, after.height(), 3))
+        window.addDockWidget(Qt.LeftDockWidgetArea, panel)
+        panel.setFloating(False)
+        assert window.dockWidgetArea(panel) == Qt.LeftDockWidgetArea
+        panel.close()
+        assert not panel.isVisible()
+        run("Time series panel")
+        assert panel.isVisible() and plugin.time_series_panel is panel
+        invoke.assert_called_once()
+        run("Plot selected objects")
+        assert plugin.time_series_panel is panel and invoke.call_count == 2
+        assert {path: path.stat().st_mtime_ns for path in plot_dir.glob("*.svg")} == svg_files
+        panel.close()
     # Ensure custom order and local visibility survive provider replacement.
     branch, = [n for n in fm.findLayers() if n.name() == "branches"]
     layer = branch.layer()
@@ -126,13 +190,27 @@ def exercise():
     select(first)
     run("Import results")
     assert layers.results_loaded(first), (reports, notices)
-    assert not plot_dir.exists()
+    assert {path: path.stat().st_mtime_ns for path in plot_dir.iterdir()} == svg_files
+    assert panel.tabs.count() == 2
     assert fm.children()[0].name() == "results"
     assert fm.children()[1].name() == "branches", [n.name() for n in fm.children()]
     assert fm.children()[1].layer().renderer().symbol().color().name() == "#795101", notices
     assert not mesh.isExpanded() and not mesh.children()[1].itemVisibilityChecked()
     assert other == layers.find_model(project, root / "Other Model/gis")
-    mark("Plot dialog, partial batch, result generation and project settings after rebuild")
+    manifest_path = saved / "manifest.json"
+    previous_manifest = manifest_path.read_bytes()
+    mdu = river / "fm/DFM.mdu"
+    mdu.write_text(mdu.read_text() + "\n# model change\n")
+    open_model(mdu)
+    assert manifest_path.read_bytes() != previous_manifest
+    assert fm.children()[1].layer().renderer().symbol().color().name() == "#795101"
+    assert layers.results_loaded(first) and panel.tabs.count() == 2
+    assert {path: path.stat().st_mtime_ns for path in plot_dir.iterdir()} == svg_files
+    previous_manifest = manifest_path.read_bytes()
+    with patch.object(QFileDialog, "getOpenFileName", return_value=(str(mdu), "")):
+        run("Open D-HYDRO model")
+    assert manifest_path.read_bytes() == previous_manifest
+    mark("SVG dock, cached plots and project settings preserved through automatic rebuild and menu reopening")
     external = project.addMapLayer(QgsVectorLayer(fm.children()[1].layer().source(), "external copy", "ogr"))
     select(first)
     run("Rebuild GIS export")
@@ -155,7 +233,7 @@ def exercise():
         finally:
             lock.stdin.close()
             lock.wait(timeout=10)
-    # Persist custom state and exercise the offline opening and profile settings.
+    # Persist custom state and exercise opening from the model with profile settings.
     project.setFileName(str(root / "inspection.qgz"))
     assert project.write()
     assert project.read(str(root / "inspection.qgz"))
@@ -166,17 +244,8 @@ def exercise():
     project.setFileName(str(relocated))
     assert project.write()
     assert project.read(str(relocated))
-    assert layers.find_model(project, saved) is not None
-    QgsSettings().setValue(runtime.SETTING, str(root / "missing.exe"))
-    plugin.check_runtime()
-    wait_until(lambda: plugin.runtime_text != "Checking runtime…")
-    assert not plugin.ready
-    detached = root / "Detached" / "gis"
-    shutil.copytree(saved, detached)
-    group = plugin.open_export(detached / "manifest.json")
-    assert not layers.results_loaded(group)
-    run("Import results")
-    assert layers.results_loaded(group)
+    group = layers.find_model(project, saved)
+    assert group is not None
     dialog = dialogs.SettingsDialog(plugin)
     with patch.object(dialogs.QProcess, "startDetached", return_value=True) as start:
         dialog.edit_layout()
@@ -185,16 +254,25 @@ def exercise():
         start.assert_called_once_with("notepad.exe", [str(profile_copy)])
         profile_copy.write_text(DEFAULT_TREE.read_text(encoding="utf-8").replace(
             '"branches",', '{ layer = "branches", name = "custom branches" },'), encoding="utf-8")
-        assert plugin.open_export(detached / "manifest.json") == group
+        open_model(mdu)
+        assert plugin.target()[0] == group
         assert all(n.name() != "custom branches" for n in group.findLayers())
         ids = [n.layerId() for n in group.findLayers()]
         project.removeMapLayers(ids)
         group.parent().removeChildNode(group)
-        changed = plugin.open_export(detached / "manifest.json")
+        open_model(mdu)
+        changed = layers.find_model(project, saved)
         assert any(n.name() == "custom branches" for n in changed.findLayers())
         dialog.default_layout()
         assert dialogs.layout_file() == DEFAULT_TREE and profile_copy.is_file()
     dialog.close()
+    QgsSettings().setValue(runtime.SETTING, str(root / "missing.exe"))
+    plugin.check_runtime()
+    wait_until(lambda: plugin.runtime_text != "Checking runtime…")
+    assert not plugin.ready and not plugin.actions["Open D-HYDRO model"].isEnabled()
+    assert not layers.results_loaded(changed)
+    run("Import results")
+    assert layers.results_loaded(changed)
     assert utils.unloadPlugin(plugin_id)
     assert utils.loadPlugin(plugin_id) and utils.startPlugin(plugin_id)
     mark("External duplicate rejected, projects reopened, offline results loaded, configuration edited and plugin reloaded")

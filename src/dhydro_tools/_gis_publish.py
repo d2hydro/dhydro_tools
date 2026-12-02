@@ -39,7 +39,7 @@ def _managed(root, name):
         return path
     if path.parent in (root / "model", root / "results") and path.suffix == ".gpkg":
         return path
-    if path.parent == root / "plots" and path.suffix == ".png":
+    if path.parent == root / "plots" and path.suffix in (".png", ".svg"):
         return path
     raise ValueError(f"Unexpected managed GIS product: {name}")
 

@@ -187,7 +187,7 @@ class LayerState:
 
 
 def rebuild_blocker(project, group, directory, manifest):
-    managed = {node.layerId() for node in managed_layers(group)}
+    managed = {node.layerId() for node in managed_layers(group)} if group is not None else set()
     products = {(directory / product["path"]).resolve() for product in manifest["products"]
                 if product["kind"] == "geopackage"}
     registry = QgsProviderRegistry.instance()

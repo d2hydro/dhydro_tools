@@ -90,7 +90,8 @@ def _check_console_scripts(installed):
     Path("selection.json").write_text('[{"component": "River", "station": "OBS_001"}]', encoding="utf-8")
     report = json.loads(invoke("dhydro-gis", "plot", "gis", "--objects", "selection.json", "--json"))
     plot, = report["products"]
-    assert (Path("gis") / plot["path"]).is_file()
+    svg = Path("gis") / plot["path"]
+    assert svg.suffix == ".svg" and b"<svg " in svg.read_bytes()
     invoke("dhydro-gis", "rebuild", "gis", "--json")
 
 

@@ -9,15 +9,18 @@ from xml.etree import ElementTree
 from qgis.PyQt import sip
 from qgis.PyQt.QtCore import QRect, Qt
 from qgis.PyQt.QtGui import QColor, QIcon, QPainter
-from qgis.PyQt.QtWidgets import QAction, QFileDialog, QMenu, QMessageBox, QToolButton
+from qgis.PyQt.QtWidgets import (
+    QAction, QFileDialog, QHBoxLayout, QLabel, QMenu, QMessageBox, QProgressBar, QToolButton, QWidget,
+)
 from qgis.core import QgsCoordinateTransform, QgsCsException, QgsProject, QgsRectangle, QgsVariantUtils
 from qgis.gui import QgsCustomDropHandler, QgsProjectionSelectionDialog
 
 from . import project as layers
 from . import runtime
 from .catalog import has_result_maps, plot_selection, read_catalog
-from .dialogs import SettingsDialog, diagnostic_text, layout_file, show_plots
+from .dialogs import SettingsDialog, diagnostic_text, layout_file
 from .layer_tree import build_tree, layer_key, product_role, read_layout
+from .time_series_panel import TimeSeriesPanel
 
 TITLE = "D-HYDRO Tools"
 ICON = Path(__file__).with_name("icon.svg")
@@ -50,8 +53,9 @@ class DHydroPlugin:
         self.project = QgsProject.instance()
         self.view = iface.layerTreeView()
         self.actions = {}
-        self.running = set()
+        self.running = {}
         self.dialog = None
+        self.time_series_panel = None
         self.runtime_info = None
         self.runtime_text = "Checking runtime…"
         self._probe = 0
@@ -72,11 +76,11 @@ class DHydroPlugin:
         self.menu.aboutToShow.connect(self.update_actions)
         for label, callback in (
             ("Open D-HYDRO model", self.open_model),
-            ("Open GIS export", self.open_export),
             ("Validate GIS export", self.validate),
             ("Rebuild GIS export", self.rebuild),
             ("Import results", self.import_results),
             ("Plot selected objects", self.plot),
+            ("Time series panel", self.show_time_series_panel),
             ("Runtime", lambda: self.settings(runtime_only=True)),
             ("Settings", self.settings),
             ("About D-HYDRO Tools", self.about),
@@ -86,6 +90,21 @@ class DHydroPlugin:
             self.menu.addAction(action)
             self.actions[label] = action
         self.toolbar_action = self.iface.addToolBarWidget(self.button)
+        window = self.iface.mainWindow()
+        self.operation_status = QWidget(window)
+        self.operation_status.setObjectName("dhydroOperationStatus")
+        status_layout = QHBoxLayout(self.operation_status)
+        status_layout.setContentsMargins(2, 0, 4, 0)
+        self.operation_label = QLabel()
+        status_layout.addWidget(self.operation_label)
+        busy = QProgressBar()
+        busy.setRange(0, 0)
+        busy.setTextVisible(False)
+        busy.setFixedWidth(72)
+        busy.setAccessibleName("D-HYDRO Tools operation progress")
+        status_layout.addWidget(busy)
+        window.statusBar().addPermanentWidget(self.operation_status)
+        self.operation_status.hide()
         self.drop_handler = ModelDropHandler(self)
         self.iface.registerCustomDropHandler(self.drop_handler)
         self.selection = self.view.selectionModel()
@@ -117,11 +136,19 @@ class DHydroPlugin:
         self.iface.unregisterCustomDropHandler(self.drop_handler)
         self.iface.removeToolBarIcon(self.toolbar_action)
         self.toolbar_action.deleteLater()
+        self.iface.mainWindow().statusBar().removeWidget(self.operation_status)
+        self.operation_status.deleteLater()
         if self.dialog is not None:
             self.dialog.close()
+        if self.time_series_panel is not None:
+            self.iface.removeDockWidget(self.time_series_panel)
+            self.time_series_panel.deleteLater()
+            self.time_series_panel = None
 
     def _project_changed(self):
         self._project_revision += 1
+        if self.time_series_panel is not None:
+            self.time_series_panel.set_plots(None, details="Select objects in a model layer to plot their time series.")
         self.update_actions()
 
     def _save_manifest_paths(self):
@@ -234,27 +261,48 @@ class DHydroPlugin:
                           '<p><a href="https://github.com/d2hydro/dhydro_tools">Repository</a> · '
                           '<a href="https://github.com/d2hydro/dhydro_tools/issues">Issue tracker</a></p>')
 
+    def _update_progress(self):
+        self.operation_status.setVisible(bool(self.running))
+        if self.running:
+            title, _ = next(reversed(self.running.values()))
+            more = f" (+{len(self.running) - 1})" if len(self.running) > 1 else ""
+            self.operation_label.setText(f"{TITLE} · {title}…{more}")
+            self.operation_status.setToolTip("\n".join(
+                f"{name} · {directory}" + (f"\n{detail}" if detail else "")
+                for directory, (name, detail) in self.running.items()
+            ))
+
     def _run(self, arguments, directory, callback, *, cleanup=None, restore_on_unload=False):
         if directory in self.running:
             raise ValueError(f"An operation is already running for {directory}.")
         revision = self._project_revision
-        self.running.add(directory)
+        title = {
+            "prepare": "Prepare GIS export", "validate": "Validate export",
+            "rebuild": "Rebuild export", "plot": "Plot time series",
+        }[arguments[0]]
+        if arguments[0] == "rebuild" and "--results" in arguments:
+            title = "Build result maps"
+        self.running[directory] = title, ""
+        self._update_progress()
         self.update_actions()
-        title = arguments[0].capitalize()
-        window = self.iface.mainWindow()
-        window.statusBar().showMessage(f"{TITLE} · {title}…")
+        finished = False
 
         def progress(message):
-            if self.active and revision == self._project_revision:
-                window.statusBar().showMessage(f"{TITLE} · {message}")
+            if self.active and not finished:
+                self.running[directory] = title, message
+                self._update_progress()
 
         def finish(report, code, error):
-            self.running.discard(directory)
+            nonlocal finished
+            if finished:
+                return
+            finished = True
+            self.running.pop(directory, None)
+            if self.active:
+                self._update_progress()
+                self.update_actions()
             if cleanup:
                 cleanup()
-            if self.active and revision == self._project_revision:
-                window.statusBar().clearMessage()
-                self.update_actions()
             if (self.active or restore_on_unload) and revision == self._project_revision:
                 self._guard(lambda: callback(report or {}, code, error))
 
@@ -268,7 +316,8 @@ class DHydroPlugin:
         box = QMessageBox(self.iface.mainWindow())
         box.setWindowTitle(f"{TITLE} — {title}")
         box.setTextFormat(Qt.PlainText)
-        box.setIcon(QMessageBox.Warning if error or status == "Invalid" else QMessageBox.Information)
+        warning = error or status in {"Invalid", "Occupied", "Unavailable", "Ambiguous"}
+        box.setIcon(QMessageBox.Warning if warning else QMessageBox.Information)
         box.setText(error or status)
         details = diagnostic_text(report)
         if details:
@@ -282,7 +331,7 @@ class DHydroPlugin:
     def _config(self):
         return read_layout(layout_file())
 
-    def open_model(self, path=None, destination=None):
+    def open_model(self, path=None):
         if not self.ready:
             self.message("A working runtime is required to open a D-HYDRO model.", warning=True)
             return
@@ -294,52 +343,36 @@ class DHydroPlugin:
             path = Path(name)
         path = Path(path).resolve()
         self._config()
-        arguments = ["locate", path] + ([destination] if destination else [])
+        self._prepare_model(path)
 
-        def located(report, code, error):
-            state = report.get("status")
-            if error or state not in {"existing", "available", "occupied", "ambiguous"}:
-                self._report("Open model", report, error)
-            elif state == "existing":
-                self.open_export(Path(report["manifest"]))
-            elif state in {"occupied", "ambiguous"}:
-                if self._confirm(diagnostic_text(report) + "\n\nChoose a different export directory?"):
-                    parent = QFileDialog.getExistingDirectory(self.iface.mainWindow(), "Choose parent directory")
-                    if parent:
-                        from qgis.PyQt.QtWidgets import QInputDialog
+    def _prepare_model(self, path, crs=None):
+        arguments = ["prepare", path] + (["--crs", crs] if crs else [])
 
-                        name, ok = QInputDialog.getText(self.iface.mainWindow(), "Export directory",
-                                                        "New directory name", text="gis")
-                        if ok and name and Path(name).name == name and name not in {".", ".."}:
-                            self.open_model(path, Path(parent) / name)
-            elif self._confirm(f"Export the schematisation to {report['directory']}?"):
-                self._export(path, Path(report["directory"]))
-
-        self._run(arguments, path, located)
-
-    def _export(self, path, directory, crs=None):
-        arguments = ["export", path, directory] + (["--crs", crs] if crs else [])
-
-        def exported(report, code, error):
-            if not error and code == 0:
-                self.open_export(directory / "manifest.json")
+        def finish(report, error):
+            if not error and report.get("status") in {"current", "unverified", "created", "rebuilt"}:
+                self._open_published(Path(report["directory"]))
+                diagnostics = [d for d in report["diagnostics"] if d["code"] != "dirty_checkout"]
+                if diagnostics:
+                    self._report("Open model", dict(report, diagnostics=diagnostics))
             elif not crs and "source CRS is unknown" in diagnostic_text(report):
                 dialog = QgsProjectionSelectionDialog(self.iface.mainWindow())
                 dialog.setMessage("Select the coordinate reference system used by the source model.")
                 if dialog.exec() and dialog.crs().isValid():
-                    self._export(path, directory, dialog.crs().authid() or dialog.crs().toWkt())
+                    self._prepare_model(path, dialog.crs().authid() or dialog.crs().toWkt())
             else:
-                self._report("Export", report, error)
+                self._report("Open model", report, error)
 
-        self._run(arguments, directory, exported)
+        def prepared(report, code, error):
+            if not error and report.get("status") == "rebuild_required":
+                directory = Path(report["directory"])
+                group = layers.find_model(self.project, directory)
+                self._replace_layers(group, directory, report["previous"], arguments, finish)
+            else:
+                finish(report, error)
 
-    def open_export(self, path=None):
-        if path is None:
-            name, _ = QFileDialog.getOpenFileName(self.iface.mainWindow(), "Open GIS export", "", "Manifest (manifest.json)")
-            if not name:
-                return
-            path = Path(name)
-        directory = Path(path).resolve().parent
+        self._run([*arguments, "--defer-rebuild"], path, prepared)
+
+    def _open_published(self, directory):
         config = self._config()
         group = layers.find_model(self.project, directory)
         if group is None:
@@ -397,47 +430,73 @@ class DHydroPlugin:
 
     def rebuild(self, *, results=False):
         group, directory = self.target()
-        if directory in self.running:
-            raise ValueError(f"An operation is already running for {directory}.")
-        config, previous = self._config(), read_catalog(directory, require_files=False)
-        blocker = layers.rebuild_blocker(self.project, group, directory, previous)
-        if blocker:
-            raise ValueError(blocker)
+        previous = read_catalog(directory, require_files=False)
         action = "Rebuild with result maps" if results else "Rebuild GIS export"
-        if not self._confirm(f"{action} in {directory}?\n\n"
-                             "The managed layers will close temporarily. A successful rebuild clears gis/plots."):
-            return
-        show_results = results or layers.results_loaded(group)
-        old_keys = {layer_key(layer) for layer in previous["layers"]}
-        states = layers.detach_layers(self.project, group)
 
-        def rebuilt(report, code, error):
-            if sip.isdeleted(group) or group.parent() is None:
-                return
-            success = not error and code == 0
-            if (directory / ".dhydro-previous").exists():
-                self.message("Publication was interrupted. Run dhydro-gis rebuild to recover.", warning=True)
-                return
-            manifest = read_catalog(directory) if success else previous
-            notices = layers.restore_layers(self.project, group, directory, manifest, states)
-            if success:
-                tree = build_tree(config, manifest, directory, results=show_results)
-
-                def include(record):
-                    return layer_key(record) not in old_keys or results and product_role(record) == "results"
-
-                layers.add_layers(self.project, directory, tree, group, include=include)
-                layers.remove_empty_groups(group)
-            layers.add_relations(self.project, directory, group, manifest)
-            for notice in notices:
-                self.message(notice, warning=True)
-            if self.active and (error or report.get("diagnostics")):
+        def finish(report, error):
+            if error or report.get("diagnostics"):
                 self._report(action, report, error)
-            elif success:
+            else:
                 self.message("GIS export rebuilt.")
 
         arguments = ["rebuild", directory] + (["--results"] if results else [])
+        self._replace_layers(group, directory, previous, arguments, finish, confirm=action, results=results)
+
+    def _replace_layers(self, group, directory, previous, arguments, finish, *, confirm=None, results=False):
+        if directory in self.running:
+            raise ValueError(f"An operation is already running for {directory}.")
+        config = self._config()
+        blocker = layers.rebuild_blocker(self.project, group, directory, previous)
+        if blocker:
+            raise ValueError(blocker)
+        if confirm and not self._confirm(f"{confirm} in {directory}?\n\n"
+                                         "The managed layers will close temporarily. Only verified plots are kept."):
+            return
+        show_results = results or group is not None and layers.results_loaded(group)
+        states = layers.detach_layers(self.project, group) if group is not None else []
+        old_keys = {layer_key(layer) for layer in previous["layers"]} if states else set()
+
+        def rebuilt(report, code, error):
+            success = not error and (code == 0 or report.get("status") == "unverified")
+            if group is not None and (sip.isdeleted(group) or group.parent() is None):
+                return
+            if (directory / ".dhydro-previous").exists():
+                self.message("Publication was interrupted. Open the model again to recover.", warning=True)
+                return
+            manifest = read_catalog(directory) if success else previous
+            panel = self.time_series_panel
+            if success and panel is not None and panel.directory == directory:
+                saved_plots = {(p["path"], p.get("plot_sha256")): p for p in manifest["products"] if p["kind"] == "plot"}
+                retained = [saved_plots[key] for p in panel.products
+                            if (key := (p["path"], p.get("plot_sha256"))) in saved_plots]
+                if len(retained) < len(panel.products):
+                    panel.set_plots(directory, retained, "Select objects to regenerate time series removed by the rebuild.")
+                else:
+                    panel.products = retained
+            if group is not None:
+                for notice in layers.restore_layers(self.project, group, directory, manifest, states):
+                    self.message(notice, warning=True)
+                if success:
+                    tree = build_tree(config, manifest, directory, results=show_results)
+
+                    def include(record):
+                        return layer_key(record) not in old_keys or results and product_role(record) == "results"
+
+                    layers.add_layers(self.project, directory, tree, group, include=include)
+                    layers.remove_empty_groups(group)
+                layers.add_relations(self.project, directory, group, manifest)
+            if self.active:
+                finish(report, error)
+
         self._run(arguments, directory, rebuilt, restore_on_unload=True)
+
+    def show_time_series_panel(self):
+        if self.time_series_panel is None:
+            self.time_series_panel = TimeSeriesPanel(self.iface.mainWindow())
+            self.iface.addDockWidget(Qt.RightDockWidgetArea, self.time_series_panel)
+        self.time_series_panel.show()
+        self.time_series_panel.raise_()
+        return self.time_series_panel
 
     def plot(self):
         _, directory = self.target()
@@ -458,18 +517,21 @@ class DHydroPlugin:
                 objects.append(plot_selection(selector, values))
             except (ValueError, KeyError) as error:
                 issues.append({"message": f"{layer.name()} · feature {feature.id()}\n{error}"})
+        panel = self.show_time_series_panel()
         if not objects:
-            self._report("Time series", {"status": "no eligible objects", "diagnostics": issues})
+            panel.set_plots(directory, details=diagnostic_text({"diagnostics": issues}))
             return
+        panel.set_plots(directory, details="Preparing time series…")
         temp = TemporaryDirectory(prefix="dhydro-selection-")
         path = Path(temp.name) / "selection.json"
         path.write_text(json.dumps(objects), encoding="utf-8")
 
         def plotted(report, code, error):
+            if panel.directory != directory:
+                return
             report["diagnostics"] = issues + report.get("diagnostics", [])
-            if report.get("products"):
-                show_plots(self.iface.mainWindow(), directory, report["products"], diagnostic_text(report))
-            else:
-                self._report("Time series", report, error)
+            details = "\n\n".join(item for item in (error, diagnostic_text(report)) if item)
+            products = report.get("products", [])
+            panel.set_plots(directory, products, details or ("" if products else "No time series available."))
 
         self._run(["plot", directory, "--objects", path], directory, plotted, cleanup=temp.cleanup)

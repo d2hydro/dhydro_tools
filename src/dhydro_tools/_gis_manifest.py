@@ -9,7 +9,7 @@ from pathlib import Path
 
 from pyogrio import read_info
 
-from ._gis_publish import product_path
+from ._gis_publish import _check_path, product_path
 from ._gis_sources import diagnostic, export_scope
 
 
@@ -19,10 +19,16 @@ def write(directory, manifest):
     )
 
 
-def read(directory):
-    if (directory / ".dhydro-previous").exists():
+def read(directory, *, previous=False):
+    backup = directory / ".dhydro-previous"
+    _check_path(backup)
+    if backup.exists() and not previous:
         raise ValueError(f"Publication interrupted in {directory}. Run rebuild to recover.")
-    document = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    snapshot = backup / "manifest.json"
+    _check_path(snapshot)
+    path = snapshot if previous and snapshot.exists() else directory / "manifest.json"
+    _check_path(path)
+    document = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(document, dict) or type(document.get("schema_version")) is not int or document["schema_version"] != 1:
         raise ValueError("Unsupported GIS manifest version")
     for key, typ in (("generator", dict), ("entrypoint", str), ("options", dict), ("components", list),
@@ -77,7 +83,8 @@ def read(directory):
             if path.parent not in (directory / "model", directory / "results") or path.suffix != ".gpkg":
                 raise ValueError(f"Invalid managed GeoPackage path: {path}")
         elif product["kind"] == "plot":
-            if path.parent != directory / "plots" or product["source"] not in document["sources"]:
+            if (path.parent != directory / "plots" or path.suffix not in (".png", ".svg")
+                    or product["source"] not in document["sources"]):
                 raise ValueError(f"Invalid plot path: {path}")
             if not re.fullmatch("[a-f0-9]{64}", str(product.get("source_sha256"))):
                 raise ValueError(f"Invalid result checksum for plot: {path}")

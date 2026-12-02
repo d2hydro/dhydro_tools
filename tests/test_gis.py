@@ -224,6 +224,74 @@ class GISExportTest(unittest.TestCase):
         dimr = gis.export(upper)
         self.assertEqual((dimr["export_scope"], dimr["model_root"]), ("dimr", ".."))
 
+    def test_prepare_creates_validates_and_rebuilds_at_the_same_destination(self):
+        destination = self.mdu.parent / "gis"
+        destination.mkdir()
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(["prepare", str(self.mdu), "--json"]), 0)
+        report = json.loads(output.getvalue())
+        self.assertEqual((report["status"], Path(report["directory"])), ("created", destination))
+        manifest = destination / "manifest.json"
+        with patch.object(gis, "_build") as build:
+            self.assertEqual(gis.prepare(self.mdu)["status"], "current")
+            build.assert_not_called()
+        before = manifest.read_bytes()
+        self.mdu.write_text(self.mdu.read_text() + "\n# model change\n")
+        self.assertEqual(gis.prepare(self.mdu, defer_rebuild=True)["status"], "rebuild_required")
+        self.assertEqual(manifest.read_bytes(), before)
+        with patch.object(gis.Model, "to_geopackage", side_effect=ValueError("test rebuild failure")):
+            with self.assertRaisesRegex(ValueError, "test rebuild failure"):
+                gis.prepare(self.mdu)
+        self.assertEqual(manifest.read_bytes(), before)
+        self.assertEqual(gis.prepare(self.mdu)["status"], "rebuilt")
+        for key, value in (("commit", "b" * 40), ("version", "0.2.0")):
+            self.generator.return_value = dict(self.generator.return_value, **{key: value})
+            self.assertEqual(gis.prepare(self.mdu)["status"], "rebuilt")
+            self.assertEqual(json.loads(manifest.read_text())["generator"][key], value)
+        package = destination / "model/fm-river.gpkg"
+        package.write_bytes(b"damaged GeoPackage")
+        self.assertEqual(gis.prepare(self.mdu)["status"], "rebuilt")
+        self.assertEqual(gis.prepare(self.mdu)["status"], "current")
+
+    def test_prepare_accepts_related_dimr_and_preserves_another_export(self):
+        config = self.dimr(self.root / "dimr_config.xml", ("fm", self.mdu.name))
+        config.write_text(config.read_text().replace('name="FM0"', 'name="River"'))
+        other = self.dimr(self.root / "other.xml", ("elsewhere", self.mdu.name))
+        self.assertEqual(gis.prepare(self.mdu)["status"], "created")
+        _hydraulic_history(self.his)
+        destination = self.root / "gis"
+        selection = [{"component": "River", "station": "OBS_001"}]
+        plot, = gis.plot(destination, selection)["products"]
+        self.assertEqual(gis.prepare(config)["status"], "rebuilt")
+        manifest = destination / "manifest.json"
+        result = json.loads(manifest.read_text())
+        self.assertEqual(result["export_scope"], "dimr")
+        retained, = [p for p in result["products"] if p["kind"] == "plot"]
+        self.assertEqual(retained, dict(plot, source="fm/" + plot["source"]))
+        with patch.object(gis, "export_fm_plot") as renderer:
+            self.assertEqual(gis.plot(destination, selection)["products"], [retained])
+            renderer.assert_not_called()
+        before = manifest.read_bytes()
+        self.assertEqual(gis.prepare(self.mdu)["status"], "current")
+        self.assertEqual(gis.prepare(other)["status"], "occupied")
+        self.assertEqual(manifest.read_bytes(), before)
+        self.mdu.write_text(self.mdu.read_text() + "\n# model change\n")
+        self.assertEqual(gis.prepare(self.mdu)["status"], "rebuilt")
+        self.assertEqual(json.loads(manifest.read_text())["entrypoint"], "../dimr_config.xml")
+
+    def test_prepare_protects_unknown_directories_and_reports_ambiguous_mdu(self):
+        directory = self.mdu.parent / "gis"
+        directory.mkdir()
+        unrelated = directory / "user.qgz"
+        unrelated.write_bytes(b"user file")
+        self.assertEqual(gis.prepare(self.mdu)["status"], "occupied")
+        self.assertEqual(list(directory.iterdir()), [unrelated])
+        self.dimr(self.root / "coupled.xml", ("fm", self.mdu.name))
+        self.dimr(self.mdu.parent / "nested.xml", (".", self.mdu.name))
+        report = gis.prepare(self.mdu)
+        self.assertEqual(report["status"], "ambiguous")
+        self.assertIn("Open the intended DIMR file", report["diagnostics"][0]["message"])
+
     def test_existing_destination_reports_and_preserves_its_scope(self):
         config = self.dimr(self.root / "dimr_config.xml", ("fm", self.mdu.name))
         central = self.root / "gis"
@@ -411,7 +479,91 @@ class GISExportTest(unittest.TestCase):
         self.assertEqual(before, (self.out / "manifest.json").read_bytes())
         self.assertFalse((self.out / "plots").exists())
 
-    def test_plot_checks_hash_for_ids_and_indices_and_rebuild_discards_plots(self):
+    def test_plot_reuses_only_verified_svg_products(self):
+        _hydraulic_history(self.his)
+        gis.export(self.mdu, self.out)
+        first = {"component": "River", "station": "OBS_001"}
+        second = {"component": "River", "station": "B"}
+        record, = gis.plot(self.out, [first])["products"]
+        output = self.out / record["path"]
+        self.assertEqual(output.suffix, ".svg")
+        self.assertIn(b"<svg ", output.read_bytes())
+        manifest_path = self.out / "manifest.json"
+        with patch.object(gis, "export_fm_plot") as renderer, patch.object(gis, "publish") as publisher:
+            self.assertEqual(gis.plot(self.out, [first, first])["products"], [record])
+            renderer.assert_not_called()
+            publisher.assert_not_called()
+
+        with patch.object(gis, "export_fm_plot", wraps=gis.export_fm_plot) as renderer:
+            report = gis.plot(self.out, [first, second])
+            renderer.assert_called_once()
+            self.assertEqual([p["object"] for p in report["products"]], [first, second])
+
+        output.write_bytes(b"damaged SVG")
+        with patch.object(gis, "export_fm_plot", wraps=gis.export_fm_plot) as renderer:
+            gis.plot(self.out, [first])
+            renderer.assert_called_once()
+        self.assertIn(b"<svg ", output.read_bytes())
+
+        self.generator.return_value = {**self.revision, "commit": "b" * 40}
+        with patch.object(gis, "export_fm_plot", wraps=gis.export_fm_plot) as renderer:
+            gis.plot(self.out, [first])
+            renderer.assert_called_once()
+
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        legacy = self.out / "plots/legacy.png"
+        legacy.write_bytes(b"old figure")
+        manifest["products"].append({k: v for k, v in record.items()
+                                     if k in {"kind", "component", "source", "source_sha256", "object"}}
+                                    | {"path": "plots/legacy.png"})
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        self.assertEqual(gis.validate(self.out)["status"], "stale")
+        self.assertTrue(legacy.is_file())
+        rebuilt = gis.rebuild(self.out)
+        self.assertFalse(legacy.exists())
+        self.assertEqual(list((self.out / "plots").iterdir()), [output])
+        self.assertEqual([p["path"] for p in rebuilt["products"] if p["kind"] == "plot"], [record["path"]])
+
+    def test_png_cache_retains_verified_plots_and_regenerates_misses(self):
+        _hydraulic_history(self.his)
+        gis.export(self.mdu, self.out)
+        first = {"component": "River", "station": "OBS_001"}
+        discharge = dict(first, right_axis="discharge")
+        objects = self.root / "selection.json"
+        objects.write_text(json.dumps([first]), encoding="utf-8")
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(["plot", str(self.out), "--objects", str(objects), "--format", "png", "--json"]), 0)
+        record, = json.loads(output.getvalue())["products"]
+        png = self.out / record["path"]
+        self.assertEqual(png.suffix, ".png")
+        self.assertTrue(png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+        with patch.object(gis, "export_fm_plot", wraps=gis.export_fm_plot) as render:
+            report = gis.plot(self.out, [first, discharge], format="png")
+            render.assert_called_once()
+        self.assertEqual(report["products"][0], record)
+        alternate = self.out / report["products"][1]["path"]
+        self.assertNotEqual(alternate, png)
+        alternate.write_bytes(b"damaged plot")
+        timestamp = png.stat().st_mtime_ns
+        with patch.object(gis, "export_fm_plot") as render:
+            rebuilt = gis.rebuild(self.out)
+            self.assertEqual([p for p in rebuilt["products"] if p["kind"] == "plot"], [record])
+            self.assertEqual(gis.plot(self.out, [first], format="png")["products"], [record])
+            render.assert_not_called()
+        self.assertEqual(png.stat().st_mtime_ns, timestamp)
+        self.assertFalse(alternate.exists())
+        with patch.object(gis, "export_fm_plot", wraps=gis.export_fm_plot) as render:
+            gis.plot(self.out, [discharge], format="png")
+            render.assert_called_once()
+        self.assertTrue(alternate.is_file())
+        with Dataset(self.his, "a") as data:
+            data["waterlevel"][0, 0] = 77
+        rebuilt = gis.rebuild(self.out)
+        self.assertFalse(any(p["kind"] == "plot" for p in rebuilt["products"]))
+        updated, = gis.plot(self.out, [first], format="png")["products"]
+        self.assertNotEqual(updated["source_sha256"], record["source_sha256"])
+
+    def test_plot_checks_hash_for_ids_and_indices_and_rebuild_drops_stale_plots(self):
         _hydraulic_history(self.his)
         doc = gis.export(self.mdu, self.out, results=True)
         source = doc["components"][0]["results"]["his"]
@@ -422,6 +574,10 @@ class GISExportTest(unittest.TestCase):
         report = gis.plot(self.out, items)
         self.assertEqual(len(report["products"]), 2, report)
         self.assertEqual(len(report["diagnostics"]), 1)
+        with patch.object(gis, "export_fm_plot") as renderer:
+            rebuilt = gis.rebuild(self.out)
+            self.assertEqual([p for p in rebuilt["products"] if p["kind"] == "plot"], report["products"])
+            renderer.assert_not_called()
         with Dataset(self.his, "a") as data:
             data["waterlevel"][0, 0] = 42
         with patch("dhydro_tools.gis.export_fm_plot") as renderer:

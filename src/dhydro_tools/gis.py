@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,9 +16,10 @@ from pyogrio import write_dataframe
 from . import _gis_manifest as catalog
 from . import Model, export_fm_plot
 from ._gis_faces import match_faces
-from ._gis_publish import check_packages, locked, publish, recover
+from ._gis_publish import check_packages, locked, product_path, publish, recover
 from ._gis_sources import (
-    Inventory, MultipleModelRoots, components, diagnostic, digest, export_scope, identity, locator, model_root,
+    Inventory, MultipleModelRoots, _component_path, components, diagnostic, digest, export_scope, identity,
+    locator, model_root,
 )
 from ._locations import HIS_LAYERS
 from ._model import result_files
@@ -126,7 +128,7 @@ def _build(entry, directory, output, crs, model_directory, *, results):
         del faces
     inventory.check_unchanged()
     catalog.write(directory, manifest)
-    return manifest
+    return manifest, inventory
 
 
 def _paths(manifest):
@@ -185,10 +187,17 @@ def export(entrypoint, output=None, *, crs=None, results=False):
                     f"from {existing['entrypoint']}. Rebuild that export, move it or choose another output directory."
                 )
             raise FileExistsError(f"Output already exists: {root}")
-        with TemporaryDirectory(dir=root.parent, prefix=".dhydro-gis-") as work:
-            stage = Path(work) / "gis"
-            stage.mkdir()
-            manifest = _build(entry, stage, root, crs, model_directory, results=results)
+        return _export(entry, root, crs, model_directory, results=results)
+
+
+def _export(entry, root, crs, model_directory, *, results):
+    with TemporaryDirectory(dir=root.parent, prefix=".dhydro-gis-") as work:
+        stage = Path(work) / "gis"
+        stage.mkdir()
+        manifest, _ = _build(entry, stage, root, crs, model_directory, results=results)
+        if root.exists():
+            publish(root, stage, [*_paths(manifest), "manifest.json"], [])
+        else:
             stage.rename(root)
     return manifest
 
@@ -219,35 +228,45 @@ def _entry(root, manifest, override):
 
 
 def rebuild(directory, *, entrypoint=None, results=None):
-    """Rebuild the fixed map products and clear all saved plots after closing the GeoPackages."""
+    """Rebuild the map products and retain verified plots after closing the GeoPackages."""
     if results is not None and type(results) is not bool:
         raise TypeError("results must be a boolean")
     root = Path(directory).absolute()
     with locked(root):
         recover(root)
         old = catalog.read(root)
-        check_packages(root, old)
         entry = _entry(root, old, entrypoint)
-        with TemporaryDirectory(dir=root.parent, prefix=".dhydro-gis-") as work:
-            stage = Path(work)
-            new = _build(entry, stage, root, old["options"]["crs"], model_root(entry, explicit_output=True),
-                         results=old["options"]["results"] if results is None else results)
-            if results and not any(layer["product"].startswith("results/") and layer["geometry"]
-                                   and layer["geometry"] != "None" for layer in new["layers"]):
-                return {"status": "no_result_maps", "diagnostics": [
-                    diagnostic("no_result_maps", "No supported spatial result maps were produced."),
-                    *new["diagnostics"],
-                ]}
-            old_paths = [*_paths(old), "manifest.json", "plots"]
-            new_paths = [*_paths(new), "manifest.json"]
-            # Never replace a model input with an export product.
-            inputs = {(entry.parent / source).resolve() for source in new["sources"]}
-            for name in set(old_paths + new_paths):
-                managed = (root / name).resolve()
-                if any(p == managed or managed in p.parents for p in inputs):
-                    raise ValueError(f"GIS product overlaps a model source: {name}")
-            check_packages(root, old)
-            publish(root, stage, new_paths, old_paths)
+        return _rebuild(root, old, entry, results=results)
+
+
+def _rebuild(root, old, entry, *, results=None, crs=None):
+    check_packages(root, old)
+    with TemporaryDirectory(dir=root.parent, prefix=".dhydro-gis-") as work:
+        stage = Path(work)
+        new, inventory = _build(entry, stage, root, crs or old["options"]["crs"],
+                                model_root(entry, explicit_output=True),
+                                results=old["options"]["results"] if results is None else results)
+        if results and not any(layer["product"].startswith("results/") and layer["geometry"]
+                               and layer["geometry"] != "None" for layer in new["layers"]):
+            return {"status": "no_result_maps", "diagnostics": [
+                diagnostic("no_result_maps", "No supported spatial result maps were produced."),
+                *new["diagnostics"],
+            ]}
+        old_paths = [*_paths(old), "manifest.json", "plots"]
+        new_paths = [*_paths(new), "manifest.json"]
+        # Never replace a model input with an export product.
+        inputs = {(entry.parent / source).resolve() for source in new["sources"]}
+        for name in set(old_paths + new_paths):
+            managed = (root / name).resolve()
+            if any(p == managed or managed in p.parents for p in inputs):
+                raise ValueError(f"GIS product overlaps a model source: {name}")
+        retained = _retain_plots(root, stage, old, new, inventory)
+        if retained:
+            new["products"].extend(retained)
+            catalog.write(stage, new)
+            new_paths.append("plots")
+        check_packages(root, old)
+        publish(root, stage, new_paths, old_paths)
     return new
 
 
@@ -288,50 +307,122 @@ def _compare_references(old, new, *, results):
 def validate(directory, *, entrypoint=None, progress=None):
     """Verify products, generator and source hashes and return all findings."""
     root = Path(directory).absolute()
-    findings = []
-    status = "current"
     try:
         if not root.is_dir():
             raise ValueError(f"Missing GIS directory: {root}")
         with locked(root, read_only=True):
             manifest = catalog.read(root)
-            findings.extend(catalog.product_errors(root, manifest))
-            invalid = bool(findings)
-            built, current = manifest["generator"], generator()
-            changes = [diagnostic("generator_changed", key) for key in ("version", "commit")
-                       if built[key] != current[key]]
-            uncertain = []
-            if current["dirty"] or built["dirty"]:
-                uncertain.append(diagnostic("dirty_checkout", "Uncommitted generator changes"))
-            entry = _entry(root, manifest, entrypoint)
-            try:
-                results = manifest["options"]["results"]
-                inventory = Inventory(entry, results=results, progress=progress)
-                changes.extend(_compare_sources(manifest["sources"], inventory.sources))
-                changes.extend(_compare_references(manifest["references"], inventory.references, results=results))
-                uncertain.extend(inventory.diagnostics)
-                inventory.check_unchanged()
-            except (OSError, ValueError, KeyError, SyntaxError) as error:
-                uncertain.append(diagnostic("unverifiable_source", error))
-                # Even an unparseable replacement can be proven different.
-                source = Path(manifest["entrypoint"]).name
-                try:
-                    replacement = digest(entry, progress)
-                except (OSError, ValueError):
-                    replacement = None
-                if replacement and replacement != manifest["sources"][source]["sha256"]:
-                    changes.append(diagnostic("changed", source, source=source))
-            findings.extend(changes + uncertain)
-            if invalid:
-                status = "invalid"
-            elif any(d["code"] != "unavailable_source" for d in changes):
-                status = "stale"
-            elif changes or uncertain:
-                status = "unverified"
+            return _validate(root, manifest, _entry(root, manifest, entrypoint), progress)
     except (OSError, ValueError, KeyError, TypeError, SyntaxError, sqlite3.Error, RuntimeError) as error:
+        return {"status": "invalid", "diagnostics": [diagnostic("invalid_export", error)]}
+
+
+def _validate(root, manifest, entry, progress):
+    try:
+        findings = catalog.product_errors(root, manifest)
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, RuntimeError) as error:
+        findings = [diagnostic("invalid_export", error)]
+    built, current = manifest["generator"], generator()
+    changes = [diagnostic("generator_changed", key) for key in ("version", "commit") if built[key] != current[key]]
+    uncertain = []
+    if current["dirty"] or built["dirty"]:
+        uncertain.append(diagnostic("dirty_checkout", "Uncommitted generator changes"))
+    try:
+        results = manifest["options"]["results"]
+        inventory = Inventory(entry, results=results, progress=progress)
+        changes.extend(_compare_sources(manifest["sources"], inventory.sources))
+        changes.extend(_compare_references(manifest["references"], inventory.references, results=results))
+        uncertain.extend(inventory.diagnostics)
+        inventory.check_unchanged()
+    except (OSError, ValueError, KeyError, SyntaxError) as error:
+        uncertain.append(diagnostic("unverifiable_source", error))
+        # Even an unparseable replacement can be proven different.
+        source = Path(manifest["entrypoint"]).name
+        try:
+            replacement = digest(entry, progress)
+        except (OSError, ValueError):
+            replacement = None
+        if replacement and replacement != manifest["sources"][source]["sha256"]:
+            changes.append(diagnostic("changed", source, source=source))
+    if findings:
         status = "invalid"
-        findings.append(diagnostic("invalid_export", error))
-    return {"status": status, "diagnostics": findings}
+    elif any(d["code"] != "unavailable_source" for d in changes):
+        status = "stale"
+    elif changes or uncertain:
+        status = "unverified"
+    else:
+        status = "current"
+    return {"status": status, "diagnostics": findings + changes + uncertain}
+
+
+def _related_entrypoint(requested, recorded):
+    """Resolve the scope of an existing export from the current model declarations."""
+    if requested == recorded:
+        return recorded
+    requested_scope, recorded_scope = export_scope(requested), export_scope(recorded)
+    if requested_scope == recorded_scope:
+        return None
+    dimr, mdu = (requested, recorded) if requested_scope == "dimr" else (recorded, requested)
+    try:
+        instances, _ = components(dimr)
+        if any(c["type"] == "fm" and _component_path(dimr.parent, c) == mdu for c in instances):
+            return dimr
+    except (OSError, ValueError, SyntaxError, TypeError, KeyError, StopIteration):
+        pass
+    return None
+
+
+def prepare(entrypoint, *, crs=None, defer_rebuild=False, progress=None):
+    """Find, verify and prepare the GIS directory for opening an MDU or DIMR model."""
+    entry = Path(entrypoint).resolve(strict=True)
+    if not entry.is_file():
+        raise ValueError(f"Expected a model file: {entry}")
+    if export_scope(entry) == "dimr":
+        components(entry)
+    try:
+        model_directory = model_root(entry, explicit_output=False)
+    except MultipleModelRoots as error:
+        candidates = ", ".join(map(str, error.matches))
+        return {"status": "ambiguous", "diagnostics": [diagnostic(
+            "multiple_model_roots", f"{entry} belongs to several model roots. Open the intended DIMR file: {candidates}"
+        )]}
+    root = model_directory / "gis"
+    report = {"directory": str(root), "manifest": str(root / "manifest.json")}
+    with locked(root):
+        if not root.exists() or root.is_dir() and not any(root.iterdir()):
+            new = _export(entry, root, crs, model_directory, results=False)
+            return dict(report, status="created", diagnostics=new["diagnostics"])
+
+        interrupted = (root / ".dhydro-previous").exists()
+        try:
+            old = catalog.read(root, previous=interrupted)
+            recorded = (root / old["entrypoint"]).resolve()
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            return dict(report, status="occupied", diagnostics=[diagnostic(
+                "unknown_export_owner", f"Cannot establish which model owns {root}: {error}"
+            )])
+        target = _related_entrypoint(entry, recorded)
+        if target is None:
+            return dict(report, status="occupied", diagnostics=[diagnostic(
+                "different_model", f"{root} belongs to {recorded}, which does not match {entry}."
+            )])
+
+        if interrupted or target != recorded:
+            validation = {"status": "stale", "diagnostics": []}
+        else:
+            validation = _validate(root, old, target, progress)
+        if validation["status"] in ("current", "unverified"):
+            if any(issue["code"] in {"unverifiable_source", "unavailable_source", "unreadable_source"}
+                   for issue in validation["diagnostics"]):
+                return dict(report, status="unavailable", diagnostics=validation["diagnostics"])
+            return report | validation
+        if defer_rebuild:
+            return dict(report, status="rebuild_required", previous=old, diagnostics=validation["diagnostics"])
+        if interrupted:
+            check_packages(root, old)
+            recover(root)
+        new = _rebuild(root, old, target, crs=crs)
+        return dict(report, status="rebuilt", diagnostics=new["diagnostics"])
 
 
 def _verify_plot_source(path, expected, verified):
@@ -372,16 +463,88 @@ def _plot_source(entry, manifest, component, obj, verified):
     return path, source, actual
 
 
-def plot(directory, objects, *, entrypoint=None):
-    """Create plots and record the SHA-256 of each result file used."""
+def _plot_revision(revision):
+    if not revision["dirty"]:
+        return revision
+    # A dirty flag alone cannot distinguish successive edits in an editable checkout.
+    package = Path(__file__).parent
+    files = {path.relative_to(package).as_posix(): digest(path) for path in sorted(package.rglob("*.py"))}
+    return dict(revision, code_sha256=hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest())
+
+
+def _plot_product(entry, manifest, component, obj, revision, format, verified):
+    path, source, checksum = _plot_source(entry, manifest, component, obj, verified)
+    selection = json.dumps(obj, sort_keys=True, allow_nan=False)
+    token = hashlib.sha256(selection.encode()).hexdigest()[:24]
+    return path, dict(kind="plot", path=f"plots/{token}.{format}", component=component["id"],
+                      source=source, source_sha256=checksum, object=json.loads(selection),
+                      generator=revision, crs=manifest["options"]["crs"])
+
+
+def _matches_plot(cached, expected):
+    checksum = cached.get("plot_sha256")
+    return bool(checksum and cached == dict(expected, plot_sha256=checksum))
+
+
+def _retain_plots(root, stage, old, new, inventory):
+    plots = [p for p in old["products"] if p["kind"] == "plot"]
+    if not plots:
+        return []
+    revision = _plot_revision(new["generator"])
+    components = {c["id"]: c for c in new["components"] if c["type"] == "fm"}
+    entry = inventory.entry
+    old_base = (root / old["entrypoint"]).resolve().parent
+    # Reuse the checksums already read for this build, including large result files.
+    verified = {path: (signature, new["sources"][locator(path, entry.parent)]["sha256"])
+                for path, signature in inventory.signatures.items() if signature is not None}
+    retained = []
+    for cached in plots:
+        if cached.get("generator") != revision or cached.get("crs") != new["options"]["crs"]:
+            continue
+        previous = product_path(root, cached["path"])
+        if not previous.is_file() or not cached.get("plot_sha256"):
+            continue
+        try:
+            obj = cached["object"]
+            source, expected = _plot_product(entry, new, components[obj["component"]], obj, revision,
+                                             previous.suffix[1:], verified)
+            if entry.parent != old_base and source == (old_base / cached["source"]).resolve():
+                cached = dict(cached, source=expected["source"])
+        except (KeyError, OSError, TypeError, ValueError):
+            continue
+        if not _matches_plot(cached, expected):
+            continue
+        target = stage / cached["path"]
+        target.parent.mkdir(exist_ok=True)
+        shutil.copy2(previous, target)
+        if digest(target) == cached["plot_sha256"]:
+            retained.append(cached)
+        else:
+            target.unlink()
+    # A source may be replaced while its verified figure is copied to staging.
+    for path, (signature, _) in verified.items():
+        if signature != identity(path):
+            raise ValueError(f"Source changed while retaining plots: {path}")
+    if not retained and (stage / "plots").exists():
+        (stage / "plots").rmdir()
+    return retained
+
+
+def plot(directory, objects, *, entrypoint=None, format="svg"):
+    """Return SVG or PNG plots for the selected objects, reusing verified files."""
     root = Path(directory).absolute()
     if not isinstance(objects, (tuple, list)):
         raise ValueError("Expected a list of GIS object selections")
+    if format not in ("svg", "png"):
+        raise ValueError("Plot format must be 'svg' or 'png'")
     with locked(root):
         manifest = catalog.read(root)
         entry = _entry(root, manifest, entrypoint)
         components = {c["id"]: c for c in manifest["components"] if c["type"] == "fm"}
-        created, issues, verified = [], [], {}
+        previous = {p["path"]: p for p in manifest["products"] if p["kind"] == "plot"}
+        revision = _plot_revision(generator())
+        products, created, verified = {}, {}, {}
+        issues = []
         notices = []
         with TemporaryDirectory(dir=root.parent, prefix=".dhydro-plots-") as work:
             stage = Path(work)
@@ -392,14 +555,19 @@ def plot(directory, objects, *, entrypoint=None):
                         raise ValueError("Expected an object selection")
                     component = components[obj["component"]]
                     options = {k: v for k, v in obj.items() if k not in ("component", "source_sha256")}
-                    path, source, expected = _plot_source(entry, manifest, component, obj, verified)
-                    token = hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()[:24]
-                    relative = f"plots/{token}.png"
-                    if any(p["path"] == relative for p in created):
+                    path, product = _plot_product(entry, manifest, component, obj, revision, format, verified)
+                    relative = product["path"]
+                    if relative in products:
                         continue
-                    export_fm_plot(path, stage / relative, crs=manifest["options"]["crs"], **options)
-                    created.append(dict(kind="plot", path=relative, component=component["id"],
-                                        source=source, source_sha256=expected, object=obj))
+                    cached = previous.get(relative, {})
+                    output = product_path(root, relative)
+                    if (_matches_plot(cached, product) and output.is_file()
+                            and digest(output) == cached["plot_sha256"]):
+                        products[relative] = cached
+                        continue
+                    export_fm_plot(path, stage / relative, crs=product["crs"], **options)
+                    product["plot_sha256"] = digest(stage / relative)
+                    created[relative] = products[relative] = product
                 except (KeyError, OSError, TypeError, ValueError, RuntimeError) as error:
                     issues.append(diagnostic("plot_unavailable", error, index=index, object=obj))
             # Discard the whole batch if a result was replaced during rendering.
@@ -408,15 +576,16 @@ def plot(directory, objects, *, entrypoint=None):
                     raise ValueError(f"Result changed during plotting: {path}")
             if created:
                 # With no exported result maps, an ID selection can use a newer run.
-                # Make a revision change visible even if it replaces the previous PNG.
-                old_revisions = {(p["source"], p["source_sha256"]) for p in manifest["products"] if p["kind"] == "plot"}
-                for source, revision in sorted({(p["source"], p["source_sha256"]) for p in created}):
-                    if any(previous == source and old_hash != revision for previous, old_hash in old_revisions):
+                # Surface changed result revisions even when replacing a plot.
+                old_revisions = {(p["source"], p["source_sha256"]) for p in previous.values()}
+                for source, result_hash in sorted({(p["source"], p["source_sha256"]) for p in created.values()}):
+                    if any(old_source == source and old_hash != result_hash for old_source, old_hash in old_revisions):
                         notices.append(diagnostic("plot_source_changed", "Previous plots used a different result revision",
-                                                  source=source, source_sha256=revision))
-                names = {p["path"] for p in created}
-                old = [p for p in manifest["products"] if p["path"] in names]
-                manifest["products"] = [p for p in manifest["products"] if p["path"] not in names] + created
+                                                  source=source, source_sha256=result_hash))
+                manifest["products"] = [p for p in manifest["products"] if p["path"] not in created]
+                manifest["products"].extend(created.values())
                 catalog.write(stage, manifest)
-                publish(root, stage, [*names, "manifest.json"], [*(p["path"] for p in old), "manifest.json"])
-    return {"status": "partial" if issues else "complete", "products": created, "diagnostics": issues + notices}
+                replaced = [name for name in created if name in previous]
+                publish(root, stage, [*created, "manifest.json"], [*replaced, "manifest.json"])
+    return {"status": "partial" if issues else "complete", "products": list(products.values()),
+            "diagnostics": issues + notices}
