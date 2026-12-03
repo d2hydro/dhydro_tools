@@ -9,8 +9,8 @@ from unittest.mock import patch
 
 from qgis import utils
 from qgis.PyQt.QtCore import QEventLoop, Qt, QTimer
-from qgis.PyQt.QtGui import QColor
-from qgis.PyQt.QtWidgets import QApplication, QFileDialog, QProgressBar
+from qgis.PyQt.QtGui import QColor, QTextDocument
+from qgis.PyQt.QtWidgets import QApplication, QFileDialog, QMessageBox, QProgressBar
 from qgis.core import QgsApplication, QgsProject, QgsSettings, QgsVectorLayer
 
 root = Path(os.environ["DHYDRO_QGIS_SMOKE"]).resolve()
@@ -66,6 +66,19 @@ def exercise():
     assert plugin.ready, plugin.runtime_text
     assert plugin.runtime_info["protocol"] == 1
     mark("Runtime, toolbar and editable plugin loaded")
+
+    with patch.object(QMessageBox, "about") as dialog:
+        plugin.actions["About D-HYDRO Tools"].trigger()
+    dialog.assert_called_once()
+    html = dialog.call_args.args[2]
+    text = QTextDocument()
+    text.setHtml(html)
+    about = utils.pluginMetadata(plugin_id, "about")
+    assert about != "__error__" and text.toPlainText().splitlines()[0] == about
+    assert f'href="{utils.pluginMetadata(plugin_id, "repository")}"' in html
+    assert f'href="{utils.pluginMetadata(plugin_id, "tracker")}"' in html
+    mark("About dialog uses the plugin metadata and links")
+
     pending, completed = {}, []
 
     def defer(arguments, done, *, progress):

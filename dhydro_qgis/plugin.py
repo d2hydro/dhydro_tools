@@ -2,6 +2,7 @@
 
 import json
 import re
+from html import escape
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree
@@ -14,6 +15,7 @@ from qgis.PyQt.QtWidgets import (
 )
 from qgis.core import QgsCoordinateTransform, QgsCsException, QgsProject, QgsRectangle, QgsVariantUtils
 from qgis.gui import QgsCustomDropHandler, QgsProjectionSelectionDialog
+from qgis.utils import pluginMetadata
 
 from . import project as layers
 from . import runtime
@@ -254,12 +256,14 @@ class DHydroPlugin:
         self.dialog = None
 
     def about(self):
-        QMessageBox.about(self.iface.mainWindow(), TITLE,
-                          "<p>D-HYDRO Tools is developed independently by D2Hydro. "
-                          "It is not an official Deltares product.</p>"
-                          "<p>Credits to Deltares for D-HYDRO and Ribasim.</p>"
-                          '<p><a href="https://github.com/d2hydro/dhydro_tools">Repository</a> · '
-                          '<a href="https://github.com/d2hydro/dhydro_tools/issues">Issue tracker</a></p>')
+        about = escape(pluginMetadata(__package__, "about"))
+        repository = escape(pluginMetadata(__package__, "repository"))
+        tracker = escape(pluginMetadata(__package__, "tracker"))
+        QMessageBox.about(
+            self.iface.mainWindow(), TITLE,
+            f"<p>{about}</p>"
+            f'<p><a href="{repository}">Repository</a> · <a href="{tracker}">Issue tracker</a></p>',
+        )
 
     def _update_progress(self):
         self.operation_status.setVisible(bool(self.running))
