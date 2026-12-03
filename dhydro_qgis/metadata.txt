@@ -1,8 +1,8 @@
 [general]
 name=D-HYDRO Tools
-qgisMinimumVersion=3.44
+qgisMinimumVersion=3.40
 description=Inspect D-HYDRO models and simulation results.
-about=Open D-HYDRO models, inspect their GIS layers and plot time series using the D-HYDRO Tools runtime. Independently developed by D2Hydro. Credits to Deltares for D-HYDRO and Ribasim.
+about=Open D-HYDRO models, inspect their GIS layers and plot time series using the D-HYDRO Tools runtime. Tested on QGIS 3.44 LTR on Windows. Compatibility with QGIS 3.40 to 3.43 is unverified. Requires Python 3.11 or later in QGIS. Independently developed by D2Hydro. Credits to Deltares for D-HYDRO and Ribasim.
 version=0.1.0
 author=D2Hydro
 email=daniel@d2hydro.nl

@@ -1,8 +1,12 @@
 # Inspect D-HYDRO models in QGIS
 
 The **D-HYDRO Tools** toolbar opens model schematisations, result maps and time
-series in QGIS 3.44 LTR on Windows. Set up the CLI runtime and link the plugin
-to your QGIS profile before opening your first model. [CLI installation](cli.md#install-the-commands) · [Editable QGIS installation](development.md#link-the-qgis-plugin)
+series. The plugin targets QGIS 3 starting at version 3.40 and requires Python
+3.11 or later in QGIS. It has been tested on QGIS 3.44 LTR on Windows.
+Compatibility with QGIS 3.40 to 3.43 is unverified.
+
+Set up the CLI runtime and link the plugin to your QGIS profile before opening
+your first model. [CLI installation](cli.md#install-the-commands) · [Editable QGIS installation](development.md#link-the-qgis-plugin)
 
 ## Open a model
 
